@@ -42,13 +42,13 @@ O laudo informa o motivo quando o Windows retorna falta de permissão, quando o 
 
 O comando fixo fica na estação responsável em `%LOCALAPPDATA%\DiagnosticoPC\Comando-Fixo.txt`. Cole a mesma linha no Windows PowerShell dos PCs com acesso à internet. A linha inclui a chave de download da equipe.
 
-O endereço `https://ie-diag.vercel.app` entrega apenas o script mediante a chave no cabeçalho HTTP. A Vercel recebe somente o hash da chave em `DIAGNOSTICO_SHA256`. O script gera os laudos no computador avaliado.
+O endereço `https://www.ianeichler.com/diagnostico/baixar` entrega o script mediante a chave no cabeçalho HTTP. A variável `DIAGNOSTICO_SHA256` guarda o hash da chave na Vercel. O script gera os laudos no computador avaliado.
 
 Para pedir o diagnóstico ao Codex ou a outro agente que tenha acesso ao terminal local do PC avaliado, cole a frase abaixo com a chave da equipe no trecho após `#`.
 
-> Leia https://ie-diag.vercel.app/guia#CHAVE e me ajude a rodar o diagnóstico neste PC.
+> Leia https://www.ianeichler.com/diagnostico#CHAVE pelo terminal e me ajude a rodar o diagnóstico neste PC.
 
-O guia de texto fica disponível em `/guia`. O comando de preparação preenche o SHA-256 no guia com os mesmos bytes do script que serão publicados.
+As regras de roteamento na Vercel encaminham `/diagnostico` ao guia e `/diagnostico/baixar` ao download do projeto `ie-diag`. O comando de preparação preenche o SHA-256 no guia com os mesmos bytes do script que serão publicados.
 
 Para publicar uma atualização no mesmo endereço, execute `.\distribuicao\Preparar-Distribuicao.ps1` e implante o resultado com `vercel deploy --prebuilt --prod` em `dist\ie-diag`, vinculado ao projeto `ie-diag`. A fonte da linha fica em `distribuicao\comando.txt` com a marca `__CHAVE__`.
 

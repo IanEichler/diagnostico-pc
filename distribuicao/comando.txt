@@ -1,1 +1,1 @@
-&{$p="$env:TEMP\$([guid]::NewGuid()).ps1";try{irm https://ie-diag.vercel.app -Headers @{d='__CHAVE__'} -MaximumRedirection 0 -OutFile $p -EA Stop;&$p -EscolherModo}finally{ri -LiteralPath $p -EA 0}}
+&{$p="$env:TEMP\$([guid]::NewGuid()).ps1";try{irm https://www.ianeichler.com/diagnostico/baixar -Headers @{d='__CHAVE__'} -MaximumRedirection 0 -OutFile $p -EA Stop;&$p -EscolherModo}finally{ri -LiteralPath $p -EA 0}}

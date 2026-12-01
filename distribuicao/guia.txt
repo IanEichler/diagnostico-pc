@@ -10,7 +10,7 @@ O diagnóstico coleta informações de hardware, saúde de disco e bateria, dese
     $Modo = 'Rapido'
     $temporario = Join-Path $env:TEMP ('Diagnostico-PC-' + [guid]::NewGuid().ToString('N') + '.ps1')
     try {
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://ie-diag.vercel.app/' -Headers @{ d = $Chave } -MaximumRedirection 0 -OutFile $temporario -ErrorAction Stop
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://www.ianeichler.com/diagnostico/baixar' -Headers @{ d = $Chave } -MaximumRedirection 0 -OutFile $temporario -ErrorAction Stop
         $hash = (Get-FileHash -LiteralPath $temporario -Algorithm SHA256).Hash
         if ($hash -ne '__SHA256__') { throw 'O arquivo recebido difere da versão descrita no guia. Recarregue o guia.' }
         & $temporario -Responsavel $Responsavel -Modo $Modo -NaoAbrir
