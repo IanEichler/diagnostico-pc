@@ -16,7 +16,7 @@ param(
     [switch]$NaoGerarPdf
 )
 
-$versao = '1.2.2'
+$versao = '1.2.3'
 
 function Get-DadoCim {
     param([string]$Classe, [string]$Namespace = 'root\cimv2', [string]$Filtro)
@@ -1037,6 +1037,7 @@ summary { color: var(--accent); font-weight: 600; cursor: pointer; }
 .legenda { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .legenda span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; }
 footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.espaco-rodape { display: none; }
 a { color: var(--accent); }
 @media screen and (max-width: 600px) {
   main { margin: 0; padding: 20px 16px; }
@@ -1046,7 +1047,12 @@ a { color: var(--accent); }
 @media print {
   @page { size: A4; margin: 13mm; }
   body { background: white; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  main { margin: 0; padding: 0; max-width: none; }
+  main { display: table; table-layout: fixed; width: 100%; margin: 0; padding: 0; max-width: none; }
+  .corpo-laudo { display: table-row-group; }
+  /* A reserva se repete na impressão para manter o conteúdo acima do rodapé. */
+  .espaco-rodape { display: table-footer-group; break-inside: avoid; }
+  .espaco-rodape > span { display: table-cell; height: 9mm; }
+  footer { position: fixed; bottom: 0; left: 0; right: 0; margin: 0; padding-top: 2mm; font-size: 9pt; line-height: 1.3; }
   button, .somente-tela { display: none; }
   section { margin-top: 16px; }
   h2 { margin-bottom: 7px; font-size: 14pt; }
@@ -1056,13 +1062,14 @@ a { color: var(--accent); }
   .nota { font-size: 9pt; }
   h2, h3 { break-after: avoid; }
   thead { display: table-header-group; }
-  tr, .grafico li, footer { break-inside: avoid; }
+  tr, .grafico li { break-inside: avoid; }
   .tabela { overflow: visible; }
 }
 </style>
 </head>
 <body>
 <main>
+<div class="corpo-laudo">
 <header>
     <h1>Laudo técnico de diagnóstico</h1>
     <button type="button" onclick="window.print()">Imprimir / salvar PDF</button>
@@ -1130,6 +1137,8 @@ a { color: var(--accent); }
     <h2>Erros e eventos críticos do Windows</h2>
     $grafico
 </section>
+</div>
+<div class="espaco-rodape" aria-hidden="true"><span></span></div>
 <footer>Desenvolvido por Ian Eichler · <a href="https://ianeichler.com/">ianeichler.com</a> · Versão $versao</footer>
 </main>
 </body>
