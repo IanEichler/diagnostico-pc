@@ -50,8 +50,27 @@ try {
 
 $validade = [regex]::Match($url.Query, '(?:[?&])se=([^&]+)').Groups[1].Value
 $expires = [DateTimeOffset]::MinValue
-if (![DateTimeOffset]::TryParse([Net.WebUtility]::UrlDecode($validade), [ref]$expires) -or $expires -le [DateTimeOffset]::UtcNow) {
-    throw 'O endereço temporário retornado pelo GitHub está vencido ou não tem validade identificável.'
+if (![DateTimeOffset]::TryParse([Net.WebUtility]::UrlDecode($validade), [ref]$expires)) {
+    throw 'O endereço temporário retornado pelo GitHub não tem validade identificável.'
+}
+
+# O link pode trazer um segundo prazo de validade no JWT da distribuição.
+$jwt = [regex]::Match($url.Query, '(?:[?&])jwt=([^&]+)').Groups[1].Value
+if ($jwt) {
+    try {
+        $partes = [Net.WebUtility]::UrlDecode($jwt).Split('.')
+        if ($partes.Count -ne 3) { throw 'JWT inválido.' }
+        $payload = $partes[1].Replace('-', '+').Replace('_', '/')
+        $padded = $payload.PadRight([int]([math]::Ceiling($payload.Length / 4) * 4), '=')
+        $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($padded))
+        $claims = $json | ConvertFrom-Json
+        if ($null -eq $claims.exp) { throw 'JWT sem data de vencimento.' }
+        $jwtExpires = [DateTimeOffset]::FromUnixTimeSeconds([long]$claims.exp)
+        if ($jwtExpires -lt $expires) { $expires = $jwtExpires }
+    } catch { throw 'O endereço temporário tem um prazo de validade que não pôde ser lido.' }
+}
+if ($expires -le [DateTimeOffset]::UtcNow) {
+    throw 'O endereço temporário retornado pelo GitHub já está vencido. Gere outro comando.'
 }
 
 $modelo = @'
@@ -88,4 +107,4 @@ if ($Arquivo) {
     Set-Clipboard -Value $linha
     Write-Host 'Comando copiado. Cole no Windows PowerShell do PC avaliado.'
 }
-Write-Host ('Válido até {0} (horário desta estação).' -f $expires.ToLocalTime().ToString('dd/MM/yyyy HH:mm'))
+Write-Host ('Válido até {0} (horário desta estação).' -f $expires.ToLocalTime().ToString('dd/MM/yyyy HH:mm:ss'))
