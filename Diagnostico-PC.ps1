@@ -11,12 +11,13 @@ param(
     [int]$DuracaoSegundos = 45,
     [ValidateRange(1, 30)]
     [int]$DiasEventos = 7,
+    [switch]$VerificarIntegridade,
     [string]$PastaRelatorios = (Join-Path $env:LOCALAPPDATA 'DiagnosticoPC\Relatorios'),
     [switch]$NaoAbrir,
     [switch]$NaoGerarPdf
 )
 
-$versao = '1.2.3'
+$versao = '1.3.0'
 
 function Get-DadoCim {
     param([string]$Classe, [string]$Namespace = 'root\cimv2', [string]$Filtro)
@@ -72,7 +73,11 @@ function New-TabelaHtml {
     }
     $corpo = foreach ($linha in $Linhas) {
         $celulas = foreach ($chave in $Colunas.Keys) {
-            '<td>{0}</td>' -f (ConvertTo-TextoHtml $linha.$chave)
+            $texto = ConvertTo-TextoHtml $linha.$chave
+            if ($chave -eq 'Gravidade') {
+                $classeGravidade = @{ 'Crítico'='critica'; Alta='alta'; 'Atenção'='atencao'; Normal='normal'; Inconclusivo='inconclusiva' }[$linha.$chave]
+                '<td class="gravidade {0}">{1}</td>' -f $classeGravidade, $texto
+            } else { '<td>{0}</td>' -f $texto }
         }
         '<tr>{0}</tr>' -f ($celulas -join '')
     }
@@ -80,9 +85,14 @@ function New-TabelaHtml {
 }
 
 function New-Alerta {
-    param([string]$Area, [string]$Evidencia, [string]$Acao)
+    param(
+        [string]$Area, [string]$Evidencia, [string]$Acao,
+        [ValidateSet('Crítico', 'Alta', 'Atenção', 'Normal', 'Inconclusivo')]
+        [string]$Gravidade = 'Atenção',
+        [int]$Ocorrencias = 0
+    )
 
-    [pscustomobject]@{ Area = $Area; Evidencia = $Evidencia; Acao = $Acao }
+    [pscustomobject]@{ Area = $Area; Gravidade = $Gravidade; Evidencia = $Evidencia; Acao = $Acao; Ocorrencias = $Ocorrencias }
 }
 
 function Get-ResumoMedicao {
@@ -249,12 +259,13 @@ function Get-EpisodiosDesempenho {
             if (!$episodio) {
                 $episodio = [pscustomobject]@{
                     Regra = $regra; Inicio = $amostra.Inicio; Fim = $amostra.Fim; Duracao = 0.0
-                    Quantidade = 0; Pico = 0.0; Disco = $unidadeFisica; Processo = $null; ValorProcesso = 0.0
+                    Quantidade = 0; Pico = 0.0; Criticas = 0; Disco = $unidadeFisica; Processo = $null; ValorProcesso = 0.0
                 }
             }
             $episodio.Fim = $amostra.Fim
             $episodio.Duracao += $amostra.Duracao
             $episodio.Quantidade++
+            if ($regra.Campo -eq 'Memoria' -and $valor -ge 95) { $episodio.Criticas++ }
             $episodio.Pico = [math]::Max([double]$episodio.Pico, [double]$valor)
             $processo = $amostra.($regra.CampoProcesso)
             $valorProcesso = $processo.($regra.MetricaProcesso)
@@ -447,18 +458,254 @@ function Get-HistoricoAtualizacoes {
     }
 }
 
+function Get-IntegridadeWindows {
+    param([bool]$Executar)
+
+    if (!$Executar) {
+        return [pscustomobject]@{ Gravidade = 'Inconclusivo'; Mensagem = 'Verificação não executada. Use a opção 3 do menu ou -VerificarIntegridade.' }
+    }
+    $identidade = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identidade)
+        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            return [pscustomobject]@{ Gravidade = 'Inconclusivo'; Mensagem = 'A verificação de arquivos protegidos exige um PowerShell aberto como administrador.' }
+        }
+    } finally { $identidade.Dispose() }
+
+    Write-Host 'Verificando os arquivos protegidos do Windows (SFC). Isso pode levar vários minutos...'
+    try {
+        $saida = & "$env:SystemRoot\System32\sfc.exe" /verifyonly 2>&1
+        $codigo = $LASTEXITCODE
+        $resultado = ($saida -join ' ') -replace '\x00', ''
+        if ($resultado -match 'did not find any integrity violations|n[aã]o encontrou nenhuma viola[cç][aã]o de integridade|n[aã]o encontrou viola[cç][õo]es de integridade') {
+            return [pscustomobject]@{ Gravidade = 'Normal'; Mensagem = 'O SFC não encontrou violações na integridade dos arquivos protegidos.' }
+        }
+        if ($resultado -match 'found integrity violations|encontrou viola[cç][õo]es de integridade|encontrou arquivos corrompidos') {
+            return [pscustomobject]@{ Gravidade = 'Alta'; Mensagem = 'O SFC encontrou violações de integridade nos arquivos protegidos.' }
+        }
+        [pscustomobject]@{ Gravidade = 'Inconclusivo'; Mensagem = "Resultado do SFC indisponível ou não reconhecido (código de saída $codigo)." }
+    } catch {
+        [pscustomobject]@{ Gravidade = 'Inconclusivo'; Mensagem = 'O Windows não permitiu concluir a verificação de arquivos protegidos.' }
+    }
+}
+
+function Get-TesteRede {
+    $linhas = [System.Collections.Generic.List[object]]::new()
+    $gateway = $null
+    try {
+        $rotas = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0', '::/0' -ErrorAction SilentlyContinue)
+        $gateway = $rotas | Where-Object { $_.NextHop -and $_.NextHop -notin '0.0.0.0', '::' -and $_.State -ne 'Dead' } |
+            Sort-Object @{Expression={ $_.AddressFamily -ne 'IPv4' }}, RouteMetric | Select-Object -First 1
+    } catch { Write-Verbose 'Rota padrão indisponível.' }
+
+    if ($gateway) {
+        $destino = $gateway.NextHop
+        if ($destino -like 'fe80:*' -and $destino -notlike '*%*') { $destino += '%' + $gateway.InterfaceIndex }
+        $ping = [Net.NetworkInformation.Ping]::new()
+        $envios = 0
+        $tempos = @(
+            try {
+                for ($i=0; $i -lt 4; $i++) {
+                    $resposta = $ping.Send($destino, 750)
+                    $envios++
+                    if ($resposta.Status -eq 'Success') { $resposta.RoundtripTime }
+                }
+            } catch { Write-Verbose 'O gateway não pôde ser testado por ICMP.' }
+            finally { $ping.Dispose() }
+        )
+        $resultadoPing = 'Indisponível'
+        if ($envios) {
+            $perda = Format-Medida (100 * ($envios - $tempos.Count) / $envios) '%' 0
+            $resultadoPing = "$($tempos.Count)/$envios respostas · $perda sem resposta"
+            if ($tempos.Count) {
+                $latencia = Format-Medida ($tempos | Measure-Object -Average).Average ' ms' 1
+                $resultadoPing += " · média de $latencia"
+            }
+        }
+        $linhas.Add([pscustomobject]@{
+            Teste = 'Gateway padrão (ICMP)'
+            Resultado = $resultadoPing
+            Nota = 'Teste da rede local. O gateway pode filtrar ICMP.'
+        })
+    } else {
+        $linhas.Add([pscustomobject]@{ Teste='Gateway padrão (ICMP)'; Resultado='Indisponível'; Nota='O Windows não informou uma rota padrão utilizável.' })
+    }
+    $cronometroDns = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $resolvido = Resolve-DnsName -Name 'www.microsoft.com' -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop |
+            Where-Object IPAddress | Select-Object -First 1
+        $resultadoDns = if ($resolvido) { 'Resolvido em ' + (Format-Medida $cronometroDns.Elapsed.TotalMilliseconds ' ms') } else { 'Sem endereço IPv4 na resposta' }
+    } catch { $resultadoDns = 'A consulta não foi concluída.' }
+    $linhas.Add([pscustomobject]@{ Teste='DNS (www.microsoft.com)'; Resultado=$resultadoDns; Nota='Resolução pelo Windows. O tempo pode incluir resposta em cache.'; FalhaDns=(-not $resolvido) })
+    $linhas.ToArray()
+}
+
+function Get-PastasArmazenamento {
+    param([string]$Raiz, [int]$LimiteSegundos = 8)
+
+    if ($Raiz -notmatch '^[A-Za-z]:\\$' -or !(Test-Path -LiteralPath $Raiz -PathType Container)) { return }
+    try {
+        $pastas = @([IO.DirectoryInfo]::new($Raiz).EnumerateDirectories() |
+            Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    } catch { return }
+    if (!$pastas.Count) { return }
+
+    $orcamento = [math]::Max(20, 1000 * $LimiteSegundos / $pastas.Count)
+    $relogioGeral = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($pastaRaiz in $pastas) {
+        if ($relogioGeral.Elapsed.TotalSeconds -ge $LimiteSegundos) { break }
+        $cronometroPasta = [Diagnostics.Stopwatch]::StartNew()
+        $pendentes = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
+        $pendentes.Push($pastaRaiz)
+        $bytes = 0L
+        $itens = 0
+        $parcial = $false
+        while ($pendentes.Count) {
+            if ($itens -ge 15000 -or $cronometroPasta.Elapsed.TotalMilliseconds -ge $orcamento -or
+                $relogioGeral.Elapsed.TotalSeconds -ge $LimiteSegundos) { $parcial = $true; break }
+            try {
+                foreach ($item in $pendentes.Pop().EnumerateFileSystemInfos()) {
+                    if ($itens -ge 15000 -or $cronometroPasta.Elapsed.TotalMilliseconds -ge $orcamento -or
+                        $relogioGeral.Elapsed.TotalSeconds -ge $LimiteSegundos) { $parcial = $true; break }
+                    $itens++
+                    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                    if ($item -is [IO.DirectoryInfo]) { $pendentes.Push($item) }
+                    else { $bytes += $item.Length }
+                }
+            } catch { $parcial = $true }
+        }
+        [pscustomobject]@{
+            Pasta = $pastaRaiz.Name
+            Bytes = $bytes
+            Tamanho = Format-Medida ($bytes / 1GB) ' GiB' 2
+            Cobertura = $(if ($parcial) { 'Parcial' } else { 'Pastas acessíveis' })
+        }
+    }
+}
+
+function Get-TipoEvento {
+    param($Evento)
+
+    if ($Evento.Id -eq 41 -and $Evento.ProviderName -eq 'Microsoft-Windows-Kernel-Power') { return 'Reinicialização inesperada' }
+    if ($Evento.Id -eq 1001 -and $Evento.ProviderName -in 'Microsoft-Windows-WER-SystemErrorReporting','BugCheck') { return 'Tela azul registrada' }
+    if ($Evento.Id -eq 6008 -and $Evento.ProviderName -eq 'EventLog') { return 'Desligamento inesperado' }
+}
+
+function Get-VolumeLivreGravidade {
+    param([double]$Percentual)
+    if ($Percentual -lt 1) { return 'Crítico' }
+    if ($Percentual -lt 5) { return 'Alta' }
+    'Atenção'
+}
+
+function Get-ProtecaoWindows {
+    $produtos = @(Get-DadoCim AntivirusProduct -Namespace 'root\SecurityCenter2' | ForEach-Object DisplayName | Where-Object { $_ } | Sort-Object -Unique)
+    $protecao = @(
+        [pscustomobject]@{ Item='Antivírus registrados'; Estado=$produtos -join ', ' }
+        try {
+            if (!('DiagnosticoPc.SegurancaWindows' -as [type])) {
+                Add-Type -ErrorAction Stop -TypeDefinition @'
+using System.Runtime.InteropServices;
+namespace DiagnosticoPc {
+    public static class SegurancaWindows {
+        [DllImport("wscapi.dll", ExactSpelling = true)]
+        public static extern int WscGetSecurityProviderHealth(uint categoria, out int estado);
+    }
+}
+'@
+            }
+            $categorias = [ordered]@{ 'Antivírus (Central de Segurança)'=4; 'Firewall (Central de Segurança)'=1 }
+            $estados = @{ 0='Proteção adequada informada'; 1='Categoria não monitorada'; 2='Central sinalizou proteção insuficiente'; 3='Central informou proteção pausada' }
+            foreach ($nomeCategoria in $categorias.Keys) {
+                $estado = -1
+                $resultado = [DiagnosticoPc.SegurancaWindows]::WscGetSecurityProviderHealth($categorias[$nomeCategoria], [ref]$estado)
+                $alertaCentral = $resultado -eq 0 -and $estado -in 2, 3
+                $descricao = if ($resultado -eq 0 -and $estados.ContainsKey($estado)) { $estados[$estado] } else { 'Status indisponível' }
+                [pscustomobject]@{ Item=$nomeCategoria; Estado=$descricao; AlertaCentral=$alertaCentral }
+            }
+        } catch {
+            [pscustomobject]@{ Item='Central de Segurança do Windows'; Estado='Status agregado de antivírus e firewall indisponível' }
+        }
+        try {
+            $mp = Get-MpComputerStatus -ErrorAction Stop
+            if ($mp) {
+                $ativo = if ($mp.AntivirusEnabled) { 'Ativado' } else { 'Desativado' }
+                $tempoReal = if ($mp.RealTimeProtectionEnabled) { 'Ativada' } else { 'Desativada' }
+                [pscustomobject]@{
+                    Item='Microsoft Defender'; Estado="$ativo · Tempo real: $tempoReal · Modo: $($mp.AMRunningMode)"
+                    ProtecaoDesativada=($mp.AMRunningMode -eq 'Normal' -and $mp.RealTimeProtectionEnabled -eq $false)
+                }
+            }
+        } catch { [pscustomobject]@{ Item='Microsoft Defender'; Estado='Status indisponível' } }
+        try {
+            $ativos = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | ForEach-Object NetworkCategory)
+            foreach ($perfil in (Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)) {
+                $nome = @{ Domain='Domínio'; Private='Privado'; Public='Público' }[[string]$perfil.Name]
+                $categoria = if ($perfil.Name -eq 'Domain') { 'DomainAuthenticated' } else { $perfil.Name }
+                $emUso = [string]$categoria -in $ativos
+                $status = switch ([string]$perfil.Enabled) { 'True' {'Ativado'} 'False' {'Desativado'} default {'Indisponível'} }
+                $descricao = if ($emUso) { "$status · Perfil em uso" } else { $status }
+                [pscustomobject]@{ Item="Firewall do Windows: $nome"; Estado=$descricao; PerfilDesativado=($emUso -and $status -eq 'Desativado') }
+            }
+        } catch { [pscustomobject]@{ Item='Firewall do Windows'; Estado='Status indisponível' } }
+    )
+    $protecao
+}
+
+function Get-AnaliseEvento {
+    param([string]$Origem, [object[]]$Amostras)
+
+    # Analisa algumas descrições recentes. Mensagens brutas podem conter nomes, caminhos ou credenciais.
+    $sinais = foreach ($evento in $Amostras) {
+        try { $descricao = [string]$evento.Message } catch { $descricao = '' }
+        if ([string]::IsNullOrWhiteSpace($descricao)) { continue }
+        switch -Regex ($descricao) {
+            'description for event id .* cannot be found|descri[cç][aã]o.*n[aã]o (foi|p[oô]de ser) encontrad|message resource is present|recurso de mensagem' { 'Descrição do provedor indisponível'; break }
+            'access (is )?denied|acesso negado|permiss[aã]o negada|0x80070005' { 'Falha de acesso ou permissão'; break }
+            'timed? out|timeout|tempo limite|tempo de espera' { 'Tempo limite de resposta'; break }
+            'spooler|spoolsv|fila de impress[aã]o|print queue' { 'Fila ou serviço de impressão citado na descrição'; break }
+            'not enough (memory|storage)|insufficient (memory|resources)|mem[oó]ria insuficiente|recursos insuficientes|0x8007000e' { 'Recursos insuficientes citados na descrição'; break }
+            'file not found|cannot find the file|arquivo.*n[aã]o .*encontrad|0x80070002' { 'Arquivo ausente ou inacessível citado na descrição'; break }
+            default { 'Descrição disponível sem causa reconhecida' }
+        }
+    }
+    $sinais = @($sinais | Select-Object -Unique)
+    $leitura = if ($sinais.Count) { $sinais -join ' · ' } else { 'Descrição indisponível nas amostras' }
+    $hipotese = if ('Falha de acesso ou permissão' -in $sinais) { 'Possível falha de permissões em um recurso do aplicativo.' }
+        elseif ('Tempo limite de resposta' -in $sinais) { 'Possível atraso na resposta de um serviço ou dispositivo.' }
+        elseif ('Fila ou serviço de impressão citado na descrição' -in $sinais) { 'Possível falha na comunicação com a fila ou o serviço de impressão.' }
+        elseif ('Recursos insuficientes citados na descrição' -in $sinais) { 'Possível limitação dos recursos pedidos pelo aplicativo.' }
+        elseif ('Arquivo ausente ou inacessível citado na descrição' -in $sinais) { 'Possível dependência ausente ou inacessível.' }
+    if ($Origem -match '^Brother\b') {
+        $causaBrother = 'Possível falha recorrente em um componente do software Brother.'
+        if ($hipotese) { $causaBrother = "Componente Brother. $hipotese" }
+        return [pscustomobject]@{
+            Leitura=$leitura; Causa=$causaBrother
+            Impacto='Pode dificultar a leitura do log e afetar funções da impressora ou do scanner associadas ao componente.'
+            Acao='Confira os horários no Visualizador de Eventos e a versão do software Brother. Teste impressão e digitalização.'
+        }
+    }
+    if (!$hipotese) { $hipotese = 'Causa inconclusiva pelas descrições amostradas.' }
+    [pscustomobject]@{
+        Leitura=$leitura; Causa=$hipotese; Impacto='O impacto depende da função afetada e da coincidência com o sintoma.'
+        Acao='Abra os eventos da origem no Visualizador de Eventos e compare os horários com a falha relatada.'
+    }
+}
+
 if ($EscolherModo -and !$PSBoundParameters.ContainsKey('Modo')) {
     Write-Host 'Escolha sua opção' -ForegroundColor Green
     Write-Host '  [1] Diagnóstico rápido'
     Write-Host '  [2] Investigar lentidão'
+    Write-Host '  [3] Diagnóstico rápido e verificação de integridade do Windows (administrador)'
 
     while ($true) {
         Write-Host 'Opção (Enter para 1): ' -ForegroundColor Green -NoNewline
         $opcao = ([string](Read-Host)).Trim()
-        if ($opcao -in '', '1', '2') { break }
-        Write-Host 'Opção inválida. Digite 1 ou 2.' -ForegroundColor Yellow
+        if ($opcao -in '', '1', '2', '3') { break }
+        Write-Host 'Opção inválida. Digite 1, 2 ou 3.' -ForegroundColor Yellow
     }
     if ($opcao -eq '2') { $Modo = 'Lentidao' }
+    if ($opcao -eq '3') { $VerificarIntegridade = $true }
 }
 $modoDetalhado = $Modo -eq 'Lentidao'
 if ($modoDetalhado -and !$PSBoundParameters.ContainsKey('DuracaoSegundos')) { $DuracaoSegundos = 120 }
@@ -513,6 +760,10 @@ $linhasMemoria = foreach ($modulo in $modulosMemoria) {
 
 $alertas = [System.Collections.Generic.List[object]]::new()
 $limitacoes = [System.Collections.Generic.List[string]]::new()
+if ($windows.LastBootUpTime -and ((Get-Date) - $windows.LastBootUpTime).TotalDays -ge 14) {
+    $diasLigado = Format-Medida ((Get-Date) - $windows.LastBootUpTime).TotalDays ' dias' 1
+    $alertas.Add((New-Alerta 'Tempo ligado' ("Última inicialização há $diasLigado, segundo o Windows.") 'Confira se há manutenção ou atualizações pendentes e combine uma reinicialização se necessário.'))
+}
 if (!$pc -or !$windows -or !$cpus.Count -or !$modulosMemoria.Count -or !$placasVideo.Count -or !$bios) {
     $limitacoes.Add('O Windows não retornou todos os dados do inventário.')
 }
@@ -523,7 +774,7 @@ $linhasVolumes = foreach ($volume in $volumes) {
     if ($volume.Size -gt 0 -and $null -ne $volume.FreeSpace) {
         $livre = 100 * ($volume.FreeSpace / $volume.Size)
         if ($livre -lt 10) {
-            $alertas.Add((New-Alerta 'Espaço em disco' ('{0} tem {1} de espaço livre (limiar de 10%).' -f $volume.DeviceID, (Format-Medida $livre '%' 1)) 'Revise o uso de armazenamento e libere espaço após conferir os arquivos.'))
+            $alertas.Add((New-Alerta 'Espaço em disco' ('{0} tem {1} de espaço livre (limiar de 10%).' -f $volume.DeviceID, (Format-Medida $livre '%' 1)) 'Confira as pastas com maior ocupação e revise os arquivos antes de liberar espaço.' (Get-VolumeLivreGravidade $livre)))
         }
     }
     [pscustomobject]@{
@@ -571,15 +822,16 @@ $linhasDiscos = @(
         }
         $nomeDisco = $disco.FriendlyName
         if ($estado -in 'Warning', 'Unhealthy') {
-            $alertas.Add((New-Alerta 'Saúde do disco' ("O Windows classificou $nomeDisco como $($estadoDisco[$estado]).") 'Verifique o backup e investigue o estado da unidade.'))
+            $gravidadeDisco = if ($estado -eq 'Unhealthy') { 'Crítico' } else { 'Alta' }
+            $alertas.Add((New-Alerta 'Saúde do disco' ("O Windows classificou $nomeDisco como $($estadoDisco[$estado]).") 'Verifique o backup e investigue o estado da unidade.' $gravidadeDisco))
         } elseif ($errosLeitura -gt 0 -or $errosGravacao -gt 0) {
             $leituras = Format-Medida $errosLeitura
             $gravacoes = Format-Medida $errosGravacao
             if (!$leituras) { $leituras = 'indisponível' }
             if (!$gravacoes) { $gravacoes = 'indisponível' }
-            $alertas.Add((New-Alerta 'Erros de disco' ("$nomeDisco informou erros irrecuperáveis. Leitura: $leituras. Gravação: $gravacoes.") 'Verifique o backup e os contadores da unidade.'))
+            $alertas.Add((New-Alerta 'Erros de disco' ("$nomeDisco informou erros irrecuperáveis. Leitura: $leituras. Gravação: $gravacoes.") 'Verifique o backup e os contadores da unidade.' 'Alta'))
         } elseif ($desgaste -eq 100) {
-            $alertas.Add((New-Alerta 'Desgaste do disco' ("$nomeDisco informou 100% de desgaste.") 'Verifique o backup e o estado da unidade.'))
+            $alertas.Add((New-Alerta 'Desgaste do disco' ("$nomeDisco informou 100% de desgaste.") 'Verifique o backup e o estado da unidade.' 'Crítico'))
         }
         [pscustomobject]@{
             Modelo = $disco.FriendlyName
@@ -600,6 +852,36 @@ if (!$discos.Count) {
 } elseif (@($linhasDiscos | Where-Object { $_.Motivo -or !$_.Estado -or $_.Estado -eq 'Não disponível' }).Count) {
     $limitacoes.Add('Alguns indicadores do disco estão indisponíveis. A seção de discos detalha o retorno por unidade.')
 }
+$linhasSmart = @(
+    $discosWindows = @(Get-DadoCim Win32_DiskDrive)
+    foreach ($smart in (Get-DadoCim MSStorageDriver_FailurePredictStatus -Namespace 'root\wmi' -Filtro 'Active = TRUE')) {
+        if ($null -eq $smart.PredictFailure) { continue }
+        $modelo = 'Unidade sem correspondência'
+        $instancia = [string]$smart.InstanceName
+        foreach ($unidade in $discosWindows) {
+            if ($unidade.PNPDeviceID -and ($instancia -eq $unidade.PNPDeviceID -or
+                $instancia.StartsWith(($unidade.PNPDeviceID + '_'), [StringComparison]::OrdinalIgnoreCase))) { $modelo = $unidade.Model; break }
+        }
+        if ($smart.PredictFailure) { $alertas.Add((New-Alerta 'SMART' ("O indicador preditivo do Windows sinalizou risco de falha em $modelo.") 'Verifique o backup e confirme o estado da unidade.' 'Crítico')) }
+        [pscustomobject]@{ Unidade=$modelo; Estado=$(if ($smart.PredictFailure) { 'Falha prevista' } else { 'Sem falha prevista pelo indicador' }) }
+    }
+)
+if (!$linhasSmart.Count -or ($linhasDiscos | Where-Object Motivo)) {
+    $alertas.Add((New-Alerta 'Integridade do disco' 'O Windows não disponibilizou toda a telemetria de confiabilidade ou o indicador SMART preditivo.' 'Consulte o detalhamento dos discos e, se necessário, teste com a ferramenta do fabricante.' 'Inconclusivo'))
+}
+$linhasTrim = @(
+    try {
+        $saidaTrim = & "$env:SystemRoot\System32\fsutil.exe" behavior query DisableDeleteNotify 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            foreach ($linha in $saidaTrim) {
+                if ($linha -match '^\s*(NTFS|ReFS)\s+DisableDeleteNotify\s*=\s*([01])(?:\s|$)') {
+                    [pscustomobject]@{ Sistema=$Matches[1]; Estado=$(if ($Matches[2] -eq '0') { 'Envio de notificações TRIM habilitado' } else { 'Envio de notificações TRIM desabilitado' }) }
+                }
+            }
+        }
+    } catch { Write-Verbose 'Política de TRIM indisponível.' }
+)
+$linhasPastas = @(Get-PastasArmazenamento -Raiz ($env:SystemDrive + '\') | Sort-Object Bytes -Descending | Select-Object -First 6)
 
 $baterias = @(Get-DadoCim Win32_Battery)
 $linhasBateria = @()
@@ -629,6 +911,8 @@ if ($baterias.Count) {
                 $percentual = if ($original -and $ultimaCarga) { 100 * $ultimaCarga / $original }
                 if ($null -ne $percentual -and $percentual -lt 70) {
                     $alertas.Add((New-Alerta 'Saúde da bateria' ('A capacidade máxima atual é {0} da original (limiar de 70%).' -f (Format-Medida $percentual '%' 1)) 'Compare a autonomia real com a necessidade de uso e avalie a bateria.'))
+                } elseif ($null -ne $percentual) {
+                    $alertas.Add((New-Alerta 'Saúde da bateria' ('A capacidade máxima atual é {0} da original.' -f (Format-Medida $percentual '%' 1)) 'Nenhuma ação indicada por esta medição.' 'Normal'))
                 }
                 [pscustomobject]@{
                     Nome = $bateria.Id
@@ -656,6 +940,9 @@ $linhasCarga = @(
     }
 )
 if ($baterias.Count -and !$linhasBateria.Count) { $limitacoes.Add($motivoBateria) }
+if ($baterias.Count -and !($linhasBateria | Where-Object CapacidadeRestante)) {
+    $alertas.Add((New-Alerta 'Saúde da bateria' $motivoBateria 'Consulte o relatório de bateria com uma conta autorizada.' 'Inconclusivo'))
+}
 
 Write-Host "Amostrando o desempenho por aproximadamente $DuracaoSegundos segundos..."
 if ($modoDetalhado) { Write-Host 'Use o computador como de costume para reproduzir a lentidão durante a coleta.' }
@@ -694,7 +981,8 @@ $linhasDesempenho = foreach ($regra in $regrasAtivas) {
     if (!$modoDetalhado -and $resumo.Quantidade -ge 2 -and $resumo.ValorMedio -ge $regra.Limiar) {
         $evidencia = '{0} em média e {1} de pico em {2} amostras (limiar de {3}).' -f $resumo.Media, $resumo.Pico, $resumo.Quantidade, (Format-Medida $regra.Limiar $regra.Unidade)
         $acaoRapida = 'Use o modo Investigar lentidão durante o problema para identificar os processos ativos.'
-        $alertas.Add((New-Alerta $regra.Nome $evidencia $acaoRapida))
+        $gravidade = if ($regra.Campo -eq 'Memoria' -and $resumo.ValorMedio -ge 95) { 'Crítico' } else { 'Alta' }
+        $alertas.Add((New-Alerta $regra.Nome $evidencia $acaoRapida $gravidade))
     }
     $resumo
 }
@@ -706,10 +994,46 @@ if ($modoDetalhado -and !($linhasDesempenho | Where-Object { $_.Nome -eq 'Tempo 
 }
 
 $detalhesDesempenho = ''
+$processosLeituraFinal = @(Get-DadoCim Win32_PerfFormattedData_PerfProc_Process -Filtro 'IDProcess > 0' |
+    Where-Object { $_.IDProcess -ne $PID })
+$linhasTopRam = foreach ($processo in ($processosLeituraFinal | Where-Object WorkingSetPrivate -gt 0 |
+    Sort-Object WorkingSetPrivate -Descending | Select-Object -First 10)) {
+    [pscustomobject]@{
+        Nome = $processo.Name
+        Pid = $processo.IDProcess
+        Ram = Format-Medida ($processo.WorkingSetPrivate / 1MB) ' MiB' 1
+    }
+}
+
+$compromisso = Get-DadoCim Win32_PerfFormattedData_PerfOS_Memory | Select-Object -First 1
+$linhasMemoriaVirtual = @()
+if ($compromisso.CommitLimit -gt 0 -and $null -ne $compromisso.CommittedBytes) {
+    $usoVirtual = 100 * $compromisso.CommittedBytes / $compromisso.CommitLimit
+    $linhasMemoriaVirtual += [pscustomobject]@{
+        Item = 'Memória virtual comprometida'
+        Uso = Format-Medida ($compromisso.CommittedBytes / 1GB) ' GiB' 2
+        Limite = Format-Medida ($compromisso.CommitLimit / 1GB) ' GiB' 2
+        Percentual = Format-Medida $usoVirtual '%' 1
+    }
+    if ($usoVirtual -ge 90) {
+        $alertas.Add((New-Alerta 'Memória virtual' ('O sistema comprometeu {0} do limite de memória virtual.' -f (Format-Medida $usoVirtual '%' 1)) 'Confira os processos e a disponibilidade do arquivo de paginação.' 'Alta'))
+    }
+}
+$paginacao = @(Get-DadoCim Win32_PageFileUsage | Where-Object { $null -ne $_.CurrentUsage -and $null -ne $_.AllocatedBaseSize })
+if ($paginacao.Count) {
+    $paginacaoUso = ($paginacao | Measure-Object CurrentUsage -Sum).Sum
+    $paginacaoTotal = ($paginacao | Measure-Object AllocatedBaseSize -Sum).Sum
+    $linhasMemoriaVirtual += [pscustomobject]@{
+        Item = 'Arquivos de paginação'
+        Uso = Format-Medida $paginacaoUso ' MiB'
+        Limite = Format-Medida $paginacaoTotal ' MiB'
+        Percentual = $(if ($paginacaoTotal -gt 0) { Format-Medida (100 * $paginacaoUso / $paginacaoTotal) '%' 1 })
+    }
+}
 if ($modoDetalhado) {
     $episodios = @(Get-EpisodiosDesempenho $amostras $regrasAtivas | Sort-Object Inicio)
     foreach ($grupo in ($episodios | Group-Object { $_.Regra.Campo })) {
-        $destaque = $grupo.Group | Sort-Object Duracao, Pico -Descending | Select-Object -First 1
+        $destaque = $grupo.Group | Sort-Object @{Expression={ $_.Criticas -ge 2 };Descending=$true}, @{Expression='Duracao';Descending=$true}, @{Expression='Pico';Descending=$true} | Select-Object -First 1
         $regra = $destaque.Regra
         $periodo = Format-PeriodoDesempenho $destaque.Inicio $destaque.Fim
         $evidencia = 'Pico de {0} em {1}, por uma janela observada de {2} e {3} leitura(s) acima do limiar de {4}.' -f
@@ -717,7 +1041,8 @@ if ($modoDetalhado) {
             $destaque.Quantidade, (Format-Medida $regra.Limiar $regra.Unidade)
         if ($destaque.Disco) { $evidencia += " Unidade: $($destaque.Disco)." }
         if ($destaque.Processo) { $evidencia += ' Processo observado: ' + (Format-ProcessoMedido $destaque.Processo $destaque.ValorProcesso $regra.MetricaProcesso) + '.' }
-        $alertas.Add((New-Alerta $regra.Nome $evidencia $regra.Acao))
+        $gravidade = if ($regra.Campo -eq 'Memoria' -and $destaque.Criticas -ge 2) { 'Crítico' } else { 'Alta' }
+        $alertas.Add((New-Alerta $regra.Nome $evidencia $regra.Acao $gravidade))
     }
 
     $linhasEpisodios = foreach ($episodio in $episodios) {
@@ -775,8 +1100,7 @@ $(New-TabelaHtml -Colunas ([ordered]@{Periodo='Horário';Cpu='CPU';Ram='RAM';Dis
 </details>
 "@
 } else {
-    $processos = @(Get-DadoCim Win32_PerfFormattedData_PerfProc_Process -Filtro 'IDProcess > 0' |
-        Where-Object { $_.IDProcess -ne $PID } | Sort-Object PercentProcessorTime, WorkingSetPrivate -Descending | Select-Object -First 5)
+    $processos = @($processosLeituraFinal | Sort-Object PercentProcessorTime, WorkingSetPrivate -Descending | Select-Object -First 5)
     $linhasProcessos = foreach ($processo in $processos) {
         [pscustomobject]@{
             Nome = $processo.Name
@@ -820,6 +1144,45 @@ $linhasTemperaturas = foreach ($sensor in $sensores) {
 }
 if (!$sensores.Count) {
     $limitacoes.Add('As temperaturas dos sensores externos estão indisponíveis. Consulte o motivo na seção Temperaturas.')
+    $alertas.Add((New-Alerta 'Sensores térmicos' $motivoTemperatura 'Confira a ferramenta de sensores e suas permissões, se necessário.' 'Inconclusivo'))
+}
+$linhasTemperaturaGpu = @($linhasTemperaturas | Where-Object { $_.Componente -match 'gpu' -or $_.Nome -match '\bGPU\b' })
+$leiturasGpu = foreach ($motor in (Get-DadoCim Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine)) {
+    $tipo = [regex]::Match([string]$motor.Name, 'engtype_(.+)$').Groups[1].Value
+    if ($tipo -and $null -ne $motor.UtilizationPercentage) {
+        [pscustomobject]@{ Motor=$tipo; Uso=[double]$motor.UtilizationPercentage }
+    }
+}
+$linhasUsoGpu = foreach ($grupo in ($leiturasGpu | Group-Object Motor | Sort-Object Name)) {
+    $usoMotor = ($grupo.Group | Measure-Object Uso -Maximum).Maximum
+    [pscustomobject]@{ Motor=$grupo.Name; Utilizacao=Format-Medida $usoMotor '%' 1 }
+}
+
+$linhasInicializacao = foreach ($programa in (Get-DadoCim Win32_StartupCommand | Sort-Object Name)) {
+    $local = [string]$programa.Location
+    $origem = if ($local -match '(?i)RunOnce$') { 'Registro RunOnce' }
+        elseif ($local -match '(?i)Run$') { 'Registro Run' }
+        elseif ($local -match '(?i)startup|inicializa[cç]') { 'Pasta de inicialização' }
+        else { 'Origem informada pelo Windows' }
+    $escopo = if ($local -match 'HKLM|Common') { 'Todos os usuários' } elseif ($programa.User) { 'Perfil de usuário' }
+    [pscustomobject]@{ Programa=$programa.Name; Origem=$origem; Escopo=$escopo }
+}
+$linhasProtecao = @(Get-ProtecaoWindows)
+foreach ($itemProtecao in ($linhasProtecao | Where-Object AlertaCentral)) {
+    $alertas.Add((New-Alerta $itemProtecao.Item $itemProtecao.Estado 'Confira o produto responsável e a política de proteção com o administrador.' 'Alta'))
+}
+foreach ($perfil in ($linhasProtecao | Where-Object PerfilDesativado)) {
+    $alertas.Add((New-Alerta 'Firewall do Windows' ("$($perfil.Item) está desativado para uma conexão em uso.") 'Confira a política de proteção e a presença de firewall de terceiros com o responsável.' 'Alta'))
+}
+if ($linhasProtecao | Where-Object ProtecaoDesativada) {
+    $alertas.Add((New-Alerta 'Antivírus' 'O Microsoft Defender indicou que a proteção em tempo real está desativada no modo normal.' 'Confira a política de proteção com o responsável.' 'Alta'))
+}
+$integridade = Get-IntegridadeWindows ([bool]$VerificarIntegridade)
+if ($VerificarIntegridade) {
+    $acaoIntegridade = if ($integridade.Gravidade -eq 'Alta') { 'Confira a reparação planejada dos arquivos do Windows com um administrador.' }
+        elseif ($integridade.Gravidade -eq 'Inconclusivo') { 'Revise as permissões e o resultado do SFC com um administrador.' }
+        else { 'Nenhuma ação indicada por esta verificação.' }
+    $alertas.Add((New-Alerta 'Integridade do Windows' $integridade.Mensagem $acaoIntegridade $integridade.Gravidade))
 }
 
 Write-Host 'Consultando drivers, rede, atualizações e registros do Windows...'
@@ -844,6 +1207,10 @@ catch {
     $redeVazia = 'Não foi possível consultar os adaptadores de rede.'
     $limitacoes.Add($redeVazia)
     Write-Verbose $_.Exception.Message
+}
+$linhasTesteRede = @(Get-TesteRede)
+if ($linhasTesteRede | Where-Object FalhaDns) {
+    $alertas.Add((New-Alerta 'Resolução DNS' 'O Windows não retornou um endereço IPv4 no teste DNS para www.microsoft.com.' 'Confira os servidores DNS e as regras da rede antes de repetir o teste.'))
 }
 
 $linhasAtualizacoes = @()
@@ -873,7 +1240,7 @@ try {
     if ($eventoMemoria.Id -in 1102, 1202) {
         $diagnosticoMemoria = 'O último teste de memória registrou erros de hardware.'
         $evidenciaMemoria = 'O teste de memória registrado em {0} detectou erros de hardware (evento {1}).' -f $eventoMemoria.TimeCreated.ToString('dd/MM/yyyy HH:mm'), $eventoMemoria.Id
-        $alertas.Add((New-Alerta 'Memória RAM' $evidenciaMemoria 'Confira se o teste corresponde aos módulos instalados e investigue a RAM.'))
+        $alertas.Add((New-Alerta 'Memória RAM' $evidenciaMemoria 'Confira se o teste corresponde aos módulos instalados e investigue a RAM.' 'Alta'))
     } else {
         $diagnosticoMemoria = 'O último teste de memória não registrou erros.'
     }
@@ -889,47 +1256,123 @@ $agora = Get-Date
 $inicioEventos = $agora.Date.AddDays(1 - $DiasEventos)
 $nomesLogs = [ordered]@{ System = 'Sistema'; Application = 'Aplicativo' }
 $logsLidos = [System.Collections.Generic.List[string]]::new()
-$eventos = @(
-    foreach ($log in $nomesLogs.Keys) {
-        try {
-            Get-WinEvent -FilterHashtable @{ LogName = $log; Level = 1, 2; StartTime = $inicioEventos; EndTime = $agora } -ErrorAction Stop
-            $logsLidos.Add($nomesLogs[$log])
-        } catch {
-            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
-                $logsLidos.Add($nomesLogs[$log])
-            } else {
-                $limitacoes.Add("O log $($nomesLogs[$log]) do Windows não pôde ser consultado.")
-                Write-Verbose $_.Exception.Message
-            }
-        }
-    }
-)
-$eventos = @($eventos | Where-Object { $_.TimeCreated -and $_.TimeCreated -ge $inicioEventos -and $_.TimeCreated -le $agora })
-
 $dias = [ordered]@{}
 for ($i = 0; $i -lt $DiasEventos; $i++) {
     $dias[$inicioEventos.AddDays($i)] = [pscustomobject]@{ Total = 0; Atualizacoes = 0 }
 }
+
+$totalEventos = 0
 $falhasDisco = 0
 $desligamentos = 0
 $telasAzuis = 0
 $atualizacoes = 0
-foreach ($evento in $eventos) {
-    $dia = $dias[$evento.TimeCreated.Date]
-    $dia.Total++
-    if ($evento.ProviderName -eq 'disk' -and $evento.Id -in 7, 51, 153, 157) { $falhasDisco++ }
-    if ($evento.ProviderName -eq 'Microsoft-Windows-Kernel-Power' -and $evento.Id -eq 41) { $desligamentos++ }
-    if ($evento.ProviderName -eq 'Microsoft-Windows-WER-SystemErrorReporting' -and $evento.Id -eq 1001) { $telasAzuis++ }
-    if ($evento.ProviderName -eq 'Microsoft-Windows-WindowsUpdateClient') {
-        $dia.Atualizacoes++
-        $atualizacoes++
+$gruposEventos = @{}
+foreach ($log in $nomesLogs.Keys) {
+    try {
+        Get-WinEvent -FilterHashtable @{ LogName = $log; Level = 1, 2; StartTime = $inicioEventos; EndTime = $agora } -ErrorAction Stop | ForEach-Object {
+            $evento = $_
+            $reter = $false
+            if ($evento.TimeCreated -and $evento.TimeCreated -ge $inicioEventos -and $evento.TimeCreated -le $agora) {
+                $totalEventos++
+                $dia = $dias[$evento.TimeCreated.Date]
+                $dia.Total++
+                if ($evento.ProviderName -eq 'disk' -and $evento.Id -in 7, 51, 153, 157) { $falhasDisco++ }
+                $tipo = Get-TipoEvento $evento
+                if ($tipo -eq 'Reinicialização inesperada') { $desligamentos++ }
+                if ($tipo -eq 'Tela azul registrada') { $telasAzuis++ }
+                if ($evento.ProviderName -eq 'Microsoft-Windows-WindowsUpdateClient') {
+                    $dia.Atualizacoes++
+                    $atualizacoes++
+                }
+                $chaveGrupo = '{0}|{1}|{2}' -f $log, $evento.ProviderName, $evento.Id
+                if (!$gruposEventos.ContainsKey($chaveGrupo)) {
+                    $gruposEventos[$chaveGrupo] = [pscustomobject]@{
+                        Origem=$evento.ProviderName; Id=$evento.Id; Log=$nomesLogs[$log]; Quantidade=0
+                        Amostras=[System.Collections.Generic.List[object]]::new()
+                    }
+                }
+                $grupo = $gruposEventos[$chaveGrupo]
+                $grupo.Quantidade++
+                if ($grupo.Amostras.Count -lt 3) {
+                    $grupo.Amostras.Add($evento)
+                    $reter = $true
+                }
+            }
+            if (!$reter -and $evento -is [System.IDisposable]) { $evento.Dispose() }
+        }
+        $logsLidos.Add($nomesLogs[$log])
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $logsLidos.Add($nomesLogs[$log]) }
+        else {
+            $limitacoes.Add("A consulta ao log $($nomesLogs[$log]) do Windows foi interrompida ou está indisponível.")
+            Write-Verbose $_.Exception.Message
+        }
     }
 }
-if ($falhasDisco) { $alertas.Add((New-Alerta 'Eventos de disco' ("O log do Windows registrou $falhasDisco evento(s) de erro de disco na janela de $DiasEventos dia(s).") 'Verifique o backup e o histórico da unidade.')) }
-if ($desligamentos) { $alertas.Add((New-Alerta 'Desligamentos inesperados' ("Foram registrados $desligamentos evento(s) Kernel-Power 41 na janela de $DiasEventos dia(s).") 'Consulte os horários no Visualizador de Eventos e confira se houve perda de energia ou travamento.')) }
-if ($telasAzuis) { $alertas.Add((New-Alerta 'Reinicializações após falha' ("Foram registrados $telasAzuis evento(s) de reinicialização após erro de parada na janela de $DiasEventos dia(s).") 'Investigue os registros de falha do Windows.')) }
+if ($falhasDisco) { $alertas.Add((New-Alerta 'Eventos de disco' ("O log do Windows registrou $falhasDisco evento(s) de erro de disco na janela de $DiasEventos dia(s).") 'Verifique o backup e o histórico da unidade.' 'Alta')) }
+if ($desligamentos) { $alertas.Add((New-Alerta 'Reinicializações inesperadas' ("Foram registrados $desligamentos evento(s) Kernel-Power 41 na janela analisada.") 'Consulte os horários no Visualizador de Eventos e confira relatos de perda de energia ou travamento.' 'Alta')) }
+if ($telasAzuis) { $alertas.Add((New-Alerta 'Telas azuis' ("Foram registrados $telasAzuis evento(s) de reinicialização após erro de parada na janela analisada.") 'Confira o histórico de falhas e investigue os erros de parada.' 'Alta')) }
 
-$grafico = '<p class="nota">Os logs Sistema e Aplicativo estão indisponíveis.</p>'
+$linhasFalhasWindows = @()
+$historicoFalhasVazio = 'Nenhum registro correspondente no período consultado.'
+try {
+    $inicioUtc = $inicioEventos.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    $fimUtc = $agora.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    $filtroFalhas = @"
+*[System[
+    ((Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41)
+    or ((Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck']) and EventID=1001)
+    or (Provider[@Name='EventLog'] and EventID=6008))
+    and TimeCreated[@SystemTime>='$inicioUtc' and @SystemTime<='$fimUtc']
+]]
+"@
+    $linhasFalhasWindows = @(
+        foreach ($evento in (Get-WinEvent -LogName System -FilterXPath $filtroFalhas -MaxEvents 12 -ErrorAction Stop)) {
+            try {
+                $tipo = Get-TipoEvento $evento
+                if (!$tipo) { continue }
+                $codigo = $null
+                if ($tipo -eq 'Tela azul registrada') {
+                    try { $codigo = [regex]::Match([string]$evento.Message, '\b0x[0-9a-fA-F]{8}\b').Value }
+                    catch { Write-Verbose 'A descrição do erro de parada não está disponível.' }
+                }
+                [pscustomobject]@{ Quando=$evento.TimeCreated.ToString('dd/MM/yyyy HH:mm'); Tipo=$tipo; Id=$evento.Id; Codigo=$codigo }
+            } finally { if ($evento -is [System.IDisposable]) { $evento.Dispose() } }
+        }
+    )
+} catch {
+    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+        $historicoFalhasVazio = 'O histórico de falhas não pôde ser consultado.'
+    }
+}
+$linhasEventos = @()
+try {
+    $linhasEventos = @(
+        $origensNoResumo = 0
+        foreach ($grupo in ($gruposEventos.Values | Sort-Object Quantidade -Descending | Select-Object -First 8)) {
+            $analise = Get-AnaliseEvento -Origem $grupo.Origem -Amostras ($grupo.Amostras.ToArray())
+            $quantidade = Format-Medida $grupo.Quantidade
+            $gravidadeEvento = if ($grupo.Quantidade -ge 100) { 'Alta' } elseif ($grupo.Quantidade -ge 25) { 'Atenção' } else { 'Inconclusivo' }
+            if ($grupo.Quantidade -ge 25 -and $origensNoResumo -lt 3 -and
+                $grupo.Origem -notin 'disk','Microsoft-Windows-Kernel-Power','Microsoft-Windows-WER-SystemErrorReporting','BugCheck') {
+                $alertas.Add((New-Alerta ("Eventos: $($grupo.Origem)") ("$quantidade registros do evento $($grupo.Id). $($analise.Causa)") $analise.Acao $gravidadeEvento $grupo.Quantidade))
+                $origensNoResumo++
+            }
+            [pscustomobject]@{
+                Origem="$($grupo.Origem) · $($grupo.Log) · ID $($grupo.Id)"
+                Registros=$quantidade; Gravidade=$gravidadeEvento; Leitura=$analise.Leitura
+                Causa=$analise.Causa; Impacto=$analise.Impacto; Acao=$analise.Acao
+            }
+        }
+    )
+} finally {
+    foreach ($grupo in $gruposEventos.Values) {
+        foreach ($amostra in $grupo.Amostras) { if ($amostra -is [System.IDisposable]) { $amostra.Dispose() } }
+    }
+}
+
+$resumoEventos = '<p class="nota">Os logs Sistema e Aplicativo estão indisponíveis.</p>'
+$grafico = ''
 if ($logsLidos.Count) {
     $maximo = [math]::Max(1, ($dias.Values | Measure-Object -Property Total -Maximum).Maximum)
     $barras = foreach ($data in $dias.Keys) {
@@ -938,34 +1381,46 @@ if ($logsLidos.Count) {
         $larguraUpdate = 0
         if ($dia.Total) { $larguraUpdate = [int](100 * $dia.Atualizacoes / $dia.Total) }
         $rotulo = '{0} · {1} de atualização · {2} de outras origens' -f $data.ToString('dd/MM'), $dia.Atualizacoes, ($dia.Total - $dia.Atualizacoes)
-        '<li title="{0}"><span>{1}</span><span class="trilho" aria-hidden="true"><span class="barra" style="width:{2}%"><span class="barra-atualizacao" style="width:{3}%"></span></span></span><strong aria-label="{0}">{4}</strong></li>' -f (ConvertTo-TextoHtml $rotulo), $data.ToString('dd/MM'), $largura, $larguraUpdate, $dia.Total
+        '<li title="{0}"><span>{1}</span><span class="trilho" aria-hidden="true"><span class="barra" style="width:{2}%"><span class="barra-atualizacao" style="width:{3}%"></span></span></span><strong aria-label="{0}">{4}</strong></li>' -f (ConvertTo-TextoHtml $rotulo), $data.ToString('dd/MM'), $largura, $larguraUpdate, (Format-Medida $dia.Total)
     }
-    $origens = foreach ($grupo in ($eventos | Group-Object ProviderName, Id | Sort-Object Count -Descending | Select-Object -First 6)) {
-        [pscustomobject]@{ Origem = $grupo.Group[0].ProviderName; Evento = $grupo.Group[0].Id; Registros = $grupo.Count }
-    }
-    $tabelaOrigens = ''
-    if ($origens) {
-        $tabelaOrigens = '<h3>Eventos mais frequentes</h3>' + (New-TabelaHtml -Colunas ([ordered]@{Origem='Origem';Evento='ID';Registros='Registros'}) -Linhas $origens)
-    }
-    $grafico = @"
+    $resumoEventos = @"
 <p class="nota">$($inicioEventos.ToString('dd/MM/yyyy')) a $($agora.ToString('dd/MM/yyyy')) · Logs consultados: $($logsLidos -join ' e ').</p>
-<p class="nota">$($eventos.Count) eventos de erro ou críticos · $atualizacoes do Windows Update</p>
+<p class="nota">$(Format-Medida $totalEventos) eventos de erro ou críticos · $(Format-Medida $atualizacoes) do Windows Update</p>
+"@
+    $grafico = @"
 <ul class="grafico" aria-label="Eventos de erro ou críticos por dia">$($barras -join "`n")</ul>
 <p class="legenda nota"><span class="legenda-atualizacao">Windows Update</span><span class="legenda-outros">Outras origens</span></p>
-$tabelaOrigens
 "@
 }
 
+$ordemGravidade = @{ 'Crítico'=0; Alta=1; 'Atenção'=2; Inconclusivo=3; Normal=4 }
+$achados = @($alertas.ToArray() | Sort-Object @{Expression={ $ordemGravidade[$_.Gravidade] }}, @{Expression='Ocorrencias';Descending=$true})
+$prioridades = @($achados | Where-Object { $_.Gravidade -in 'Crítico','Alta','Atenção' })
 $estadoResumo = 'Sem alertas nos dados coletados'
 $classeResumo = 'normal'
 $avisosHtml = '<p>Nenhum indicador avaliado atingiu os critérios de alerta.</p>'
-if ($alertas.Count) {
-    $estadoResumo = 'Atenção'
-    $classeResumo = 'atencao'
-    $avisosHtml = New-TabelaHtml -Colunas ([ordered]@{Area='Área';Evidencia='Evidência';Acao='Próximo passo'}) -Linhas ($alertas.ToArray()) -Larguras 19,45,36
-} elseif ($limitacoes.Count) {
+if ($prioridades.Count) {
+    $estadoResumo = 'Maior gravidade identificada: ' + $prioridades[0].Gravidade
+    $classeResumo = if ($prioridades[0].Gravidade -eq 'Crítico') { 'critico' } else { 'atencao' }
+} elseif ($limitacoes.Count -or ($achados | Where-Object Gravidade -eq 'Inconclusivo')) {
     $estadoResumo = 'Avaliação parcial'
     $classeResumo = 'parcial'
+}
+if ($achados.Count) {
+    $avisosHtml = New-TabelaHtml -Colunas ([ordered]@{Area='Área';Gravidade='Gravidade';Evidencia='Evidência';Acao='Próximo passo'}) -Linhas $achados -Larguras 16,13,37,34
+}
+
+$conclusao = 'Os indicadores avaliados ficaram dentro dos critérios do laudo.'
+$acaoConclusao = 'Repita a coleta se houver lentidão recorrente ou mudança no comportamento do PC.'
+if ($prioridades.Count) {
+    $primeiros = @($prioridades | Select-Object -First 3)
+    $conclusao = 'A avaliação identificou os seguintes pontos prioritários. ' +
+        (($primeiros | ForEach-Object Evidencia) -join ' ')
+    $acaoConclusao = (($primeiros | ForEach-Object Acao | Select-Object -Unique) -join ' ') +
+        ' Repita o diagnóstico após as intervenções para comparar os indicadores.'
+}
+if ($limitacoes.Count -or ($achados | Where-Object Gravidade -eq 'Inconclusivo')) {
+    $conclusao += ' As verificações com leitura indisponível aparecem como inconclusivas no laudo.'
 }
 $limitacoesHtml = ''
 if ($limitacoes.Count) {
@@ -1015,6 +1470,7 @@ section { margin-top: 24px; }
 .resumo h2 { border: 0; }
 .resumo ul { margin: 6px 0 0; padding-left: 20px; }
 .resumo.atencao { border-color: #915700; background: #fff6e5; }
+.resumo.critico { border-color: #94302e; background: #fff1ef; }
 .resumo.parcial { border-color: #536771; background: #eff3f5; }
 .limites { margin-top: 8px; font-size: 13px; }
 .resumo .tabela { background: white; }
@@ -1023,6 +1479,12 @@ table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14p
 .tabela-com-largura table { table-layout: fixed; }
 th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; }
 th { color: var(--muted); background: #f3f6f7; }
+.gravidade { font-weight: 650; }
+.gravidade.critica { color: #922522; background: #fde9e7; }
+.gravidade.alta { color: #834019; background: #fff0e3; }
+.gravidade.atencao { color: #77540f; background: #fff6df; }
+.gravidade.normal { color: #1c674e; background: #e9f5ee; }
+.gravidade.inconclusiva { color: #485961; background: #eff3f5; }
 .nota { margin-top: 6px; }
 .notas-discos { padding-left: 19px; }
 details { margin-top: 14px; }
@@ -1045,7 +1507,16 @@ a { color: var(--accent); }
   .tabela-com-largura table { min-width: 580px; }
 }
 @media print {
-  @page { size: A4; margin: 13mm; }
+  @page {
+    size: A4;
+    margin: 13mm;
+    @bottom-right {
+      content: "Página " counter(page) " de " counter(pages);
+      font: 8pt 'Segoe UI', sans-serif;
+      color: #465965;
+      vertical-align: middle;
+    }
+  }
   body { background: white; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   main { display: table; table-layout: fixed; width: 100%; margin: 0; padding: 0; max-width: none; }
   .corpo-laudo { display: table-row-group; }
@@ -1063,6 +1534,7 @@ a { color: var(--accent); }
   h2, h3 { break-after: avoid; }
   thead { display: table-header-group; }
   tr, .grafico li { break-inside: avoid; }
+  .abertura-eventos, .conclusao { break-inside: avoid; }
   .tabela { overflow: visible; }
 }
 </style>
@@ -1094,14 +1566,26 @@ a { color: var(--accent); }
     <h2>Memória RAM</h2>
     $(New-TabelaHtml -Colunas ([ordered]@{Slot='Slot';Capacidade='Capacidade';Velocidade='Velocidade configurada';Fabricante='Fabricante'}) -Linhas $linhasMemoria)
     <p class="nota">$(ConvertTo-TextoHtml $diagnosticoMemoria)</p>
+    <h3>Processos com maior uso de RAM</h3>
+    <p class="nota">Até 10 processos. Leitura final da memória física privada de cada processo.</p>
+    $(New-TabelaHtml -Colunas ([ordered]@{Nome='Processo';Pid='PID';Ram='RAM privada'}) -Linhas $linhasTopRam)
+    <h3>Memória virtual e paginação</h3>
+    $(New-TabelaHtml -Colunas ([ordered]@{Item='Indicador';Uso='Uso';Limite='Limite ou alocação';Percentual='% usado'}) -Linhas $linhasMemoriaVirtual)
 </section>
 <section>
     <h2>Saúde dos discos e espaço livre</h2>
-    $(New-TabelaHtml -Colunas ([ordered]@{Modelo='Disco físico';Interface='Barramento';Capacidade='Capac.';Estado='Saúde';Temperatura='Temp.';Desgaste='Desgaste';Horas='Tempo ligado';Leitura='Leitura';Gravacao='Gravação'}) -Linhas $linhasDiscos -Larguras 18,12,9,11,10,10,10,10,10 -Vazio $motivoDiscos)
-    <p class="nota">Os contadores exibem erros irrecuperáveis de leitura e gravação informados pela unidade.</p>
+    $(New-TabelaHtml -Colunas ([ordered]@{Modelo='Disco físico';Interface='Interface';Capacidade='Capac.';Estado='Saúde (Windows)';Temperatura='Temp.';Desgaste='Desgaste';Horas='Tempo ligado';Leitura='Leitura';Gravacao='Gravação'}) -Linhas $linhasDiscos -Larguras 17,11,9,13,10,10,10,10,10 -Vazio $motivoDiscos)
+    <p class="nota">A coluna de saúde reproduz o estado informado pelo Windows. Uma verificação completa depende da disponibilidade da telemetria, dos dados SMART e dos testes da unidade. Os contadores de leitura e gravação exibem erros dados como irrecuperáveis pela unidade.</p>
     $notasDiscosHtml
     <h3>Espaço por unidade</h3>
     $(New-TabelaHtml -Colunas ([ordered]@{Unidade='Unidade';Total='Total';Livre='Livre';Percentual='% livre'}) -Linhas $linhasVolumes)
+    <h3>Maiores pastas verificadas no disco do sistema</h3>
+    <p class="nota">Soma dos tamanhos lógicos observados nas até seis pastas listadas. A amostragem é limitada por tempo e quantidade de itens e considera arquivos acessíveis, exceto atalhos de sistema.</p>
+    $(New-TabelaHtml -Colunas ([ordered]@{Pasta='Pasta na raiz';Tamanho='Tamanho observado';Cobertura='Cobertura'}) -Linhas $linhasPastas)
+    <h3>TRIM e indicador SMART</h3>
+    $(New-TabelaHtml -Colunas ([ordered]@{Sistema='Sistema de arquivos';Estado='Política de TRIM do Windows'}) -Linhas $linhasTrim -Vazio 'A política de TRIM está indisponível.')
+    <p class="nota">A política de TRIM é do Windows. A leitura SMART abaixo depende dos dados expostos pelo driver.</p>
+    $(New-TabelaHtml -Colunas ([ordered]@{Unidade='Disco';Estado='Indicador preditivo SMART'}) -Linhas $linhasSmart -Vazio 'Indicador preditivo SMART indisponível nas interfaces consultadas.')
 </section>
 <section>
     <h2>Saúde da bateria</h2>
@@ -1120,6 +1604,22 @@ a { color: var(--accent); }
     $(New-TabelaHtml -Colunas ([ordered]@{Componente='Componente';Nome='Sensor';Temperatura='Temperatura'}) -Linhas $linhasTemperaturas -Vazio $motivoTemperatura)
 </section>
 <section>
+    <h2>Utilização e temperatura da GPU</h2>
+    <p class="nota">Maior utilização observada por tipo de motor gráfico na leitura final. Leituras de motores distintos podem ocorrer ao mesmo tempo.</p>
+    $(New-TabelaHtml -Colunas ([ordered]@{Motor='Tipo de motor';Utilizacao='Maior utilização observada'}) -Linhas $linhasUsoGpu -Vazio 'Os contadores de utilização da GPU estão indisponíveis.')
+    $(New-TabelaHtml -Colunas ([ordered]@{Componente='GPU';Nome='Sensor';Temperatura='Temperatura'}) -Linhas $linhasTemperaturaGpu -Vazio 'O LibreHardwareMonitor não retornou temperatura de GPU.')
+</section>
+<section>
+    <h2>Inicialização automática</h2>
+    $(New-TabelaHtml -Colunas ([ordered]@{Programa='Programa';Origem='Origem';Escopo='Escopo'}) -Linhas $linhasInicializacao -Vazio 'O Windows não retornou entradas de inicialização nos locais consultados.')
+</section>
+<section>
+    <h2>Proteção e integridade do Windows</h2>
+    $(New-TabelaHtml -Colunas ([ordered]@{Item='Item';Estado='Estado'}) -Linhas $linhasProtecao)
+    <h3>Verificação dos arquivos protegidos do Windows</h3>
+    <p class="nota">$(ConvertTo-TextoHtml $integridade.Mensagem)</p>
+</section>
+<section>
     <h2>Drivers e dispositivos com problemas</h2>
     $(New-TabelaHtml -Colunas ([ordered]@{Nome='Dispositivo';Classe='Classe';Codigo='Código';Descricao='Situação';Versao='Versão do driver'}) -Linhas $linhasDrivers -Vazio $driversVazio)
 </section>
@@ -1127,6 +1627,8 @@ a { color: var(--accent); }
     <h2>Rede</h2>
     $(New-TabelaHtml -Colunas ([ordered]@{Nome='Adaptador';Tipo='Tipo';Estado='Estado';Velocidade='Velocidade do link';IPv4='IPv4';IPv6='IPv6';Gateway='Gateway';Dns='DNS'}) -Linhas $linhasRede -Larguras 23,9,13,12,12,12,10,9 -Vazio $redeVazia)
     <p class="nota">Conectividade e configuração informadas pelo Windows. Gateway e DNS indicam se há configuração na interface.</p>
+    <h3>Latência, perda de pacotes e DNS</h3>
+    $(New-TabelaHtml -Colunas ([ordered]@{Teste='Teste';Resultado='Resultado';Nota='Observação'}) -Linhas $linhasTesteRede)
 </section>
 <section>
     <h2>Atualizações do Windows</h2>
@@ -1134,8 +1636,24 @@ a { color: var(--accent); }
     $(New-TabelaHtml -Colunas ([ordered]@{Data='Data';Nome='Atualização';Operacao='Operação';Resultado='Resultado';Codigo='Erro'}) -Linhas $linhasAtualizacoes -Larguras 16,42,12,16,14 -Vazio $atualizacoesVazio)
 </section>
 <section>
-    <h2>Erros e eventos críticos do Windows</h2>
-    $grafico
+    <div class="abertura-eventos">
+        <h2>Erros e eventos críticos do Windows</h2>
+        $resumoEventos
+        $grafico
+    </div>
+    <h3>Eventos agrupados por origem e ID</h3>
+    <p class="nota">Até três descrições por grupo. A gravidade considera o volume de recorrência. As hipóteses dependem da coincidência com o sintoma.</p>
+    $(New-TabelaHtml -Colunas ([ordered]@{Origem='Origem e ID';Registros='Registros';Gravidade='Gravidade';Leitura='Sinais nas descrições'}) -Linhas $linhasEventos -Larguras 35,12,15,38 -Vazio 'Nenhum grupo encontrado nos dados coletados.')
+    <h3>Possível causa, impacto e recomendação</h3>
+    $(New-TabelaHtml -Colunas ([ordered]@{Origem='Origem e ID';Causa='Possível causa';Impacto='Impacto';Acao='Recomendação'}) -Linhas $linhasEventos -Larguras 22,25,24,29)
+    <h3>Histórico de telas azuis e desligamentos inesperados</h3>
+    <p class="nota">Até 12 registros no período. Uma ocorrência pode gerar registros de origens diferentes.</p>
+    $(New-TabelaHtml -Colunas ([ordered]@{Quando='Data e hora';Tipo='Registro';Id='ID';Codigo='Código de parada'}) -Linhas $linhasFalhasWindows -Vazio $historicoFalhasVazio)
+</section>
+<section class="conclusao">
+    <h2>Conclusão técnica</h2>
+    <p>$(ConvertTo-TextoHtml $conclusao)</p>
+    <p class="nota">$(ConvertTo-TextoHtml $acaoConclusao)</p>
 </section>
 </div>
 <div class="espaco-rodape" aria-hidden="true"><span></span></div>

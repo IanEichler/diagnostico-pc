@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+$')]
-    [string]$Versao = 'v1.2.3',
+    [string]$Versao = 'v1.3.0',
     [string]$Arquivo
 )
 

@@ -6,13 +6,15 @@ Script para Windows que coleta dados do computador e gera um laudo técnico em p
 
 Extraia todos os arquivos do pacote, abra **Iniciar-Diagnostico.cmd** e escolha o modo. O diagnóstico rápido coleta cerca de 45 segundos. O modo Investigar lentidão coleta cerca de 2 minutos. A barra mostra a porcentagem da coleta. Use o PC normalmente durante a coleta para reproduzir o problema.
 
+A opção **3** executa o diagnóstico rápido e solicita uma verificação de integridade dos arquivos protegidos do Windows. Ela requer um PowerShell aberto como administrador, pode levar vários minutos e usa o SFC no modo de verificação.
+
 Para executar o diagnóstico rápido pelo PowerShell:
 
 ```powershell
 .\Diagnostico-PC.ps1
 ```
 
-Digite o nome da pessoa, empresa ou setor quando aparecer **Nome do responsável pelo computador**. O nome aparece no cabeçalho do laudo. Com Microsoft Edge ou Google Chrome disponível, o PDF é salvo e aberto automaticamente, com o crédito no rodapé de cada página. O relatório HTML também é salvo na mesma pasta e permite **Imprimir / salvar PDF** pelo navegador. O destino padrão é `%LOCALAPPDATA%\DiagnosticoPC\Relatorios`.
+Digite o nome da pessoa, empresa ou setor quando aparecer **Nome do responsável pelo computador**. O nome aparece no cabeçalho do laudo. Com Microsoft Edge ou Google Chrome disponível, o PDF é salvo e aberto automaticamente, com o crédito no rodapé de cada página. A numeração aparece em navegadores com suporte a caixas de margem na impressão. O relatório HTML também é salvo na mesma pasta e permite **Imprimir / salvar PDF** pelo navegador. O destino padrão é `%LOCALAPPDATA%\DiagnosticoPC\Relatorios`.
 
 Os dados ficam no computador durante todo o diagnóstico. Para incluir chamado e técnico ou ajustar as janelas de desempenho e de eventos, use:
 
@@ -24,17 +26,19 @@ Os dados ficam no computador durante todo o diagnóstico. Para incluir chamado e
 
 ## O que o laudo apresenta
 
-- Resumo com a medição ou evento que gerou cada alerta e um próximo passo.
+- Resumo com gravidade individual, evidência e próximo passo. A conclusão reúne os achados prioritários e as ações correspondentes.
 - Inventário de hardware, Windows, BIOS e última inicialização.
-- Saúde, espaço livre, temperatura, desgaste, horas de uso e erros irrecuperáveis dos discos, conforme os indicadores disponíveis.
+- Saúde informada pelo Windows, espaço livre, temperatura, desgaste, horas de uso e erros irrecuperáveis dos discos conforme os indicadores disponíveis. Inclui política de TRIM, indicador SMART preditivo e estimativa das maiores pastas observadas no disco do sistema.
 - Capacidade restante, carga e ciclos da bateria quando o equipamento os informa. O laudo sinaliza capacidade máxima inferior a 70% da original.
-- Módulos de RAM instalados, velocidade configurada e resultado do último teste de memória registrado no Windows.
+- Módulos de RAM, resultado do último teste registrado, até dez processos que mais usam RAM privada e métricas de memória virtual e paginação.
 - Dispositivos presentes com códigos de problema do Gerenciador de Dispositivos e versão do driver quando disponível.
-- Adaptadores de rede, estado do link, conectividade IPv4 e IPv6 e indicação de gateway e DNS configurados.
+- Adaptadores de rede, estado do link, conectividade IPv4 e IPv6, latência e perda de respostas ao gateway, e teste de resolução DNS.
+- Entradas de inicialização reportadas pelo Windows, proteção antivírus e firewall e resultado do SFC quando solicitado.
+- Utilização da GPU por tipo de motor e temperaturas disponíveis.
 - Últimas 12 operações do histórico local do Windows Update, resultado e indicação de reinicialização pendente.
 - Amostras de CPU, RAM e atividade do disco. No modo Investigar lentidão, o laudo mostra o horário, a janela observada, o pico e os processos que se destacaram durante os episódios, além do tempo de resposta por disco. O HTML tem uma linha do tempo das amostras. A E/S dos processos soma arquivos, rede e dispositivos.
 - Temperaturas de sensores expostos via WMI pelo LibreHardwareMonitor, se ele já estiver em execução e disponibilizar esses dados. O script também consulta a temperatura de discos diretamente pelo Windows.
-- Gráfico diário de erros e eventos críticos dos logs Sistema e Aplicativo, com destaque para o Windows Update. O período padrão é de sete dias incluindo o dia da coleta. Use `-DiasEventos` para selecionar de 1 a 30 dias.
+- Gráfico diário, eventos repetidos agrupados por origem e ID, interpretação de uma amostra das descrições e histórico de telas azuis e desligamentos. Use `-DiasEventos` para selecionar de 1 a 30 dias. O padrão é de sete dias incluindo o dia da coleta.
 
 O laudo informa o motivo quando o Windows retorna falta de permissão, quando o provedor ou equipamento não disponibiliza a leitura ou quando o LibreHardwareMonitor está fechado. Em ambientes que exigem assinatura, use uma cópia assinada por um editor autorizado pela organização.
 
@@ -67,13 +71,13 @@ O repositório é privado. Em uma estação com [GitHub CLI](https://cli.github.
 ```powershell
 & {
     $pasta = Join-Path $env:TEMP ('Diagnostico-PC-' + [guid]::NewGuid().ToString('N'))
-    gh release download v1.2.3 --repo IanEichler/diagnostico-pc --pattern Diagnostico-PC-v1.2.3.zip --dir $pasta
+    gh release download v1.3.0 --repo IanEichler/diagnostico-pc --pattern Diagnostico-PC-v1.3.0.zip --dir $pasta
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao baixar o pacote do GitHub.' }
-    Expand-Archive -LiteralPath (Join-Path $pasta 'Diagnostico-PC-v1.2.3.zip') -DestinationPath $pasta -ErrorAction Stop
+    Expand-Archive -LiteralPath (Join-Path $pasta 'Diagnostico-PC-v1.3.0.zip') -DestinationPath $pasta -ErrorAction Stop
     & (Join-Path $pasta 'Diagnostico-PC.ps1')
 }
 ```
 
-Em máquinas de clientes, você também pode baixar [o ZIP da versão](https://github.com/IanEichler/diagnostico-pc/releases/tag/v1.2.3) em uma estação autorizada e levar o pacote por pendrive ou outro meio. O atalho usa o Windows PowerShell do próprio PC.
+Em máquinas de clientes, você também pode baixar [o ZIP da versão](https://github.com/IanEichler/diagnostico-pc/releases/tag/v1.3.0) em uma estação autorizada e levar o pacote por pendrive ou outro meio. O atalho usa o Windows PowerShell do próprio PC.
 
 Desenvolvido por Ian Eichler · [ianeichler.com](https://ianeichler.com/)
