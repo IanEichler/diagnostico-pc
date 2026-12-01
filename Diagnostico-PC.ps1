@@ -6,11 +6,13 @@ param(
     [string]$Tecnico,
     [ValidateRange(5, 300)]
     [int]$DuracaoSegundos = 45,
+    [ValidateRange(1, 30)]
+    [int]$DiasEventos = 7,
     [string]$PastaRelatorios = (Join-Path $env:LOCALAPPDATA 'DiagnosticoPC\Relatorios'),
     [switch]$NaoAbrir
 )
 
-$versao = '1.0.0'
+$versao = '1.1.0'
 
 function Get-DadoCim {
     param([string]$Classe, [string]$Namespace = 'root\cimv2', [string]$Filtro)
@@ -70,6 +72,96 @@ function Get-ResumoMedicao {
     }
 }
 
+function Get-DiagnosticoDrivers {
+    $dispositivos = @(Get-CimInstance Win32_PnPEntity -Filter 'Present = TRUE AND ConfigManagerErrorCode <> 0' -ErrorAction Stop)
+    if (!$dispositivos.Count) { return }
+
+    $driversPorId = @{}
+    foreach ($driver in (Get-DadoCim Win32_PnPSignedDriver)) {
+        if ($driver.DeviceID) { $driversPorId[$driver.DeviceID] = $driver.DriverVersion }
+    }
+    $significados = @{
+        1 = 'Dispositivo sem configuração'
+        10 = 'O dispositivo não iniciou'
+        12 = 'Recursos insuficientes para o dispositivo'
+        14 = 'Reinicialização necessária'
+        18 = 'Reinstalação do driver necessária'
+        22 = 'Desativado no Gerenciador de Dispositivos'
+        28 = 'Driver não instalado'
+        31 = 'O Windows não conseguiu carregar os drivers necessários'
+        32 = 'Serviço do driver desativado'
+        39 = 'O Windows não conseguiu carregar o driver do dispositivo'
+        43 = 'O Windows interrompeu o dispositivo após detectar um problema'
+        48 = 'Driver bloqueado pelo Windows'
+        52 = 'O Windows não pôde verificar a assinatura digital do driver'
+        56 = 'Configuração da classe do dispositivo pendente'
+    }
+
+    foreach ($dispositivo in ($dispositivos | Sort-Object Name)) {
+        $codigo = [int]$dispositivo.ConfigManagerErrorCode
+        [pscustomobject]@{
+            Nome = $dispositivo.Name
+            Classe = $dispositivo.PNPClass
+            Codigo = $codigo
+            Descricao = $(if ($significados.ContainsKey($codigo)) { $significados[$codigo] } else { 'Consulte o código no Gerenciador de Dispositivos' })
+            Versao = $(if ($dispositivo.DeviceID) { $driversPorId[$dispositivo.DeviceID] })
+        }
+    }
+}
+
+function Get-DiagnosticoRede {
+    $adaptadores = @(Get-NetAdapter -ErrorAction Stop)
+    if (!$adaptadores.Count) { return }
+
+    $configPorIndice = @{}
+    try {
+        foreach ($config in (Get-NetIPConfiguration -All -ErrorAction Stop)) {
+            $configPorIndice[[int]$config.InterfaceIndex] = $config
+        }
+    } catch { Write-Verbose "Configuração IP indisponível: $($_.Exception.Message)" }
+
+    $estadoRede = @{ Up = 'Conectado'; Disconnected = 'Desconectado'; Disabled = 'Desativado'; 'Not Present' = 'Ausente' }
+    $estadoIp = @{ Internet = 'Internet'; LocalNetwork = 'Rede local'; Subnet = 'Sub-rede'; NoTraffic = 'Sem tráfego'; Disconnected = 'Desconectado' }
+    foreach ($adaptador in ($adaptadores | Sort-Object @{ Expression = { $_.Status -eq 'Up' }; Descending = $true }, Name)) {
+        $status = [string]$adaptador.Status
+        $config = $configPorIndice[[int]$adaptador.ifIndex]
+        $viaIpv4 = [string]$config.NetProfile.IPv4Connectivity
+        $viaIpv6 = [string]$config.NetProfile.IPv6Connectivity
+        [pscustomobject]@{
+            Nome = $adaptador.Name
+            Tipo = $(if ($adaptador.HardwareInterface) { 'Físico' } elseif ($null -ne $adaptador.HardwareInterface) { 'Lógico' })
+            Estado = $(if ($estadoRede.ContainsKey($status)) { $estadoRede[$status] } else { $status })
+            Velocidade = $(if ($status -eq 'Up') { $adaptador.LinkSpeed })
+            IPv4 = $estadoIp[$viaIpv4]
+            IPv6 = $estadoIp[$viaIpv6]
+            Gateway = $(if ($status -eq 'Up' -and $config) { if ($config.IPv4DefaultGateway -or $config.IPv6DefaultGateway) { 'Sim' } else { 'Não' } })
+            Dns = $(if ($status -eq 'Up' -and $config) { if ($config.DNSServer.ServerAddresses) { 'Sim' } else { 'Não' } })
+        }
+    }
+}
+
+function Get-HistoricoAtualizacoes {
+    $sessao = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
+    $busca = $sessao.CreateUpdateSearcher()
+    $quantidade = [math]::Min(12, $busca.GetTotalHistoryCount())
+    if ($quantidade -eq 0) { return }
+
+    $operacoes = @{ 1 = 'Instalação'; 2 = 'Remoção' }
+    $resultados = @{ 0 = 'Não iniciada'; 1 = 'Em andamento'; 2 = 'Concluída'; 3 = 'Concluída com erros'; 4 = 'Falhou'; 5 = 'Cancelada' }
+    $historico = $busca.QueryHistory(0, $quantidade)
+    for ($indice = 0; $indice -lt $historico.Count; $indice++) {
+        $entrada = $historico.Item($indice)
+        $dataLocal = [DateTime]::SpecifyKind($entrada.Date, [DateTimeKind]::Utc).ToLocalTime()
+        [pscustomobject]@{
+            Data = $dataLocal.ToString('dd/MM/yyyy HH:mm')
+            Nome = $entrada.Title
+            Operacao = $operacoes[[int]$entrada.Operation]
+            Resultado = $resultados[[int]$entrada.ResultCode]
+            Codigo = $(if ($entrada.HResult) { '0x{0:X8}' -f [int]$entrada.HResult })
+        }
+    }
+}
+
 while ([string]::IsNullOrWhiteSpace($Responsavel)) {
     $Responsavel = Read-Host 'De quem é este computador? Digite o nome do responsável'
     if ([Console]::IsInputRedirected -and [string]::IsNullOrWhiteSpace($Responsavel)) {
@@ -112,6 +204,7 @@ $linhasMemoria = foreach ($modulo in $modulosMemoria) {
     [pscustomobject]@{
         Slot = $modulo.DeviceLocator
         Capacidade = $(if ($modulo.Capacity) { Format-Medida ($modulo.Capacity / 1GB) ' GiB' 1 })
+        Velocidade = $(if ($modulo.ConfiguredClockSpeed) { Format-Medida $modulo.ConfiguredClockSpeed ' MHz' })
         Fabricante = ([string]$modulo.Manufacturer).Trim()
     }
 }
@@ -154,8 +247,14 @@ $linhasDiscos = @(
         $estado = [string]$disco.HealthStatus
         $temperatura = $confiabilidade.Temperature
         $desgaste = $confiabilidade.Wear
+        $errosLeitura = $confiabilidade.ReadErrorsUncorrected
+        $errosGravacao = $confiabilidade.WriteErrorsUncorrected
         if ($estado -in 'Warning', 'Unhealthy') {
             $alertas.Add(('O Windows marcou o disco {0} para revisão. Verifique o backup e investigue o estado da unidade.' -f $disco.FriendlyName))
+        } elseif ($errosLeitura -gt 0 -or $errosGravacao -gt 0) {
+            $alertas.Add(('O disco {0} informou erros irrecuperáveis de leitura ou gravação. Verifique o backup e o estado da unidade.' -f $disco.FriendlyName))
+        } elseif ($desgaste -eq 100) {
+            $alertas.Add(('O disco {0} informou 100% de desgaste. Verifique o backup e o estado da unidade.' -f $disco.FriendlyName))
         }
         [pscustomobject]@{
             Modelo = $disco.FriendlyName
@@ -164,6 +263,9 @@ $linhasDiscos = @(
             Estado = $(if ($estadoDisco.ContainsKey($estado)) { $estadoDisco[$estado] } else { $estado })
             Temperatura = $(if ($temperatura -gt 0 -and $temperatura -lt 200) { Format-Medida $temperatura ' °C' })
             Desgaste = $(if ($null -ne $desgaste -and $desgaste -le 100) { Format-Medida $desgaste '%' })
+            Horas = Format-Medida $confiabilidade.PowerOnHours ' h'
+            Leitura = Format-Medida $errosLeitura
+            Gravacao = Format-Medida $errosGravacao
         }
     }
 )
@@ -195,11 +297,15 @@ if ($baterias.Count) {
                 $original = $medidas.DesignCapacity
                 $ultimaCarga = $medidas.FullChargeCapacity
                 $unidade = if ($bateria.RelativeCapacity -in '1', 'true') { ' unid. relativas' } else { ' mWh' }
+                $percentual = if ($original -and $ultimaCarga) { 100 * $ultimaCarga / $original }
+                if ($null -ne $percentual -and $percentual -lt 70) {
+                    $alertas.Add(('A bateria retém {0} da capacidade original. Avalie sua autonomia.' -f (Format-Medida $percentual '%' 1)))
+                }
                 [pscustomobject]@{
                     Nome = $bateria.Id
                     Projeto = $(if ($original) { Format-Medida $original $unidade })
                     Atual = $(if ($ultimaCarga) { Format-Medida $ultimaCarga $unidade })
-                    CapacidadeRestante = $(if ($original -and $ultimaCarga) { Format-Medida (100 * $ultimaCarga / $original) '%' 1 })
+                    CapacidadeRestante = Format-Medida $percentual '%' 1
                     Ciclos = Format-Medida $medidas.CycleCount
                 }
             }
@@ -284,49 +390,136 @@ $linhasTemperaturas = foreach ($sensor in $sensores) {
 }
 if (!$sensores.Count) { $limitacoes.Add('Temperaturas de CPU e GPU dependem dos sensores disponibilizados pelo LibreHardwareMonitor via WMI.') }
 
-Write-Host 'Consultando eventos do Windows e montando o laudo...'
-$agora = Get-Date
-$inicioEventos = $agora.Date.AddDays(-6)
-$eventos = @()
-$eventosDisponiveis = $true
+Write-Host 'Consultando drivers, rede, atualizações e registros do Windows...'
+$linhasDrivers = @()
+$driversVazio = 'Nenhum código de problema encontrado em dispositivos presentes.'
 try {
-    $eventos = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Level = 1, 2; StartTime = $inicioEventos; EndTime = $agora } -ErrorAction Stop)
+    $linhasDrivers = @(Get-DiagnosticoDrivers)
+    $driversComFalha = @($linhasDrivers | Where-Object Codigo -ne 22).Count
+    if ($driversComFalha) {
+        $alertas.Add("O Gerenciador de Dispositivos registrou códigos de problema em $driversComFalha dispositivo(s). Consulte a tabela de drivers.")
+    }
+} catch {
+    $driversVazio = 'Não foi possível consultar o Gerenciador de Dispositivos.'
+    $limitacoes.Add($driversVazio)
+    Write-Verbose $_.Exception.Message
+}
+
+$linhasRede = @()
+$redeVazia = 'Nenhum adaptador de rede retornado pelo Windows.'
+try { $linhasRede = @(Get-DiagnosticoRede) }
+catch {
+    $redeVazia = 'Não foi possível consultar os adaptadores de rede.'
+    $limitacoes.Add($redeVazia)
+    Write-Verbose $_.Exception.Message
+}
+
+$linhasAtualizacoes = @()
+$atualizacoesVazio = 'O Windows Update não retornou entradas no histórico local.'
+try { $linhasAtualizacoes = @(Get-HistoricoAtualizacoes) }
+catch {
+    $atualizacoesVazio = 'Não foi possível consultar o histórico local do Windows Update.'
+    $limitacoes.Add($atualizacoesVazio)
+    Write-Verbose $_.Exception.Message
+}
+
+$reinicioTexto = 'Reinicialização para concluir atualizações: não disponível.'
+try {
+    $reinicio = (New-Object -ComObject Microsoft.Update.SystemInfo -ErrorAction Stop).RebootRequired
+    if ($reinicio) {
+        $reinicioTexto = 'Reinicialização para concluir atualizações: pendente.'
+        $alertas.Add('O Windows Update indica que há uma reinicialização pendente para concluir atualizações.')
+    } elseif ($null -ne $reinicio) {
+        $reinicioTexto = 'Reinicialização para concluir atualizações: sem pendência informada.'
+    }
+} catch { Write-Verbose "Reinicialização do Windows Update indisponível: $($_.Exception.Message)" }
+
+$diagnosticoMemoria = 'Nenhum teste de memória registrado no log Sistema.'
+try {
+    $filtrosMemoria = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1101, 1102, 1201, 1202 }
+    $eventoMemoria = Get-WinEvent -FilterHashtable $filtrosMemoria -MaxEvents 1 -ErrorAction Stop
+    if ($eventoMemoria.Id -in 1102, 1202) {
+        $diagnosticoMemoria = 'O último teste de memória registrou erros de hardware.'
+        $alertas.Add('O último Diagnóstico de Memória do Windows registrou erros de hardware. Confira a data e investigue a RAM.')
+    } else {
+        $diagnosticoMemoria = 'O último teste de memória não registrou erros.'
+    }
+    $diagnosticoMemoria += ' ' + $eventoMemoria.TimeCreated.ToString('dd/MM/yyyy HH:mm')
 } catch {
     if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
-        $eventosDisponiveis = $false
-        $limitacoes.Add('O log Sistema do Windows não pôde ser consultado.')
+        $diagnosticoMemoria = 'O histórico do Diagnóstico de Memória do Windows está indisponível.'
         Write-Verbose $_.Exception.Message
     }
 }
 
+$agora = Get-Date
+$inicioEventos = $agora.Date.AddDays(1 - $DiasEventos)
+$nomesLogs = [ordered]@{ System = 'Sistema'; Application = 'Aplicativo' }
+$logsLidos = [System.Collections.Generic.List[string]]::new()
+$eventos = @(
+    foreach ($log in $nomesLogs.Keys) {
+        try {
+            Get-WinEvent -FilterHashtable @{ LogName = $log; Level = 1, 2; StartTime = $inicioEventos; EndTime = $agora } -ErrorAction Stop
+            $logsLidos.Add($nomesLogs[$log])
+        } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+                $logsLidos.Add($nomesLogs[$log])
+            } else {
+                $limitacoes.Add("O log $($nomesLogs[$log]) do Windows não pôde ser consultado.")
+                Write-Verbose $_.Exception.Message
+            }
+        }
+    }
+)
+$eventos = @($eventos | Where-Object { $_.TimeCreated -and $_.TimeCreated -ge $inicioEventos -and $_.TimeCreated -le $agora })
+
 $dias = [ordered]@{}
-for ($i = 0; $i -lt 7; $i++) { $dias[$inicioEventos.AddDays($i).ToString('dd/MM')] = 0 }
+for ($i = 0; $i -lt $DiasEventos; $i++) {
+    $dias[$inicioEventos.AddDays($i)] = [pscustomobject]@{ Total = 0; Atualizacoes = 0 }
+}
 $falhasDisco = 0
 $desligamentos = 0
 $telasAzuis = 0
 $atualizacoes = 0
 foreach ($evento in $eventos) {
-    $dia = $evento.TimeCreated.ToString('dd/MM')
-    $dias[$dia]++
+    $dia = $dias[$evento.TimeCreated.Date]
+    $dia.Total++
     if ($evento.ProviderName -eq 'disk' -and $evento.Id -in 7, 51, 153, 157) { $falhasDisco++ }
     if ($evento.ProviderName -eq 'Microsoft-Windows-Kernel-Power' -and $evento.Id -eq 41) { $desligamentos++ }
     if ($evento.ProviderName -eq 'Microsoft-Windows-WER-SystemErrorReporting' -and $evento.Id -eq 1001) { $telasAzuis++ }
-    if ($evento.ProviderName -eq 'Microsoft-Windows-WindowsUpdateClient') { $atualizacoes++ }
+    if ($evento.ProviderName -eq 'Microsoft-Windows-WindowsUpdateClient') {
+        $dia.Atualizacoes++
+        $atualizacoes++
+    }
 }
 if ($falhasDisco) { $alertas.Add("O Windows registrou $falhasDisco evento(s) de erro de disco no período. Verifique o backup e o histórico da unidade.") }
 if ($desligamentos) { $alertas.Add("O Windows registrou $desligamentos desligamento(s) inesperado(s) no período. Verifique se houve travamentos ou falhas de energia.") }
 if ($telasAzuis) { $alertas.Add("O Windows registrou $telasAzuis reinicialização(ões) após erro de parada no período. Investigue os registros de falha.") }
 
-$grafico = '<p class="nota">Log Sistema não disponível.</p>'
-if ($eventosDisponiveis) {
-    $maximo = [math]::Max(1, ($dias.Values | Measure-Object -Maximum).Maximum)
-    $barras = foreach ($dia in $dias.Keys) {
-        $largura = [int](100 * $dias[$dia] / $maximo)
-        '<li><span>{0}</span><span class="trilho" aria-hidden="true"><span style="width:{1}%"></span></span><strong>{2}</strong></li>' -f $dia, $largura, $dias[$dia]
+$grafico = '<p class="nota">Os logs Sistema e Aplicativo estão indisponíveis.</p>'
+if ($logsLidos.Count) {
+    $maximo = [math]::Max(1, ($dias.Values | Measure-Object -Property Total -Maximum).Maximum)
+    $barras = foreach ($data in $dias.Keys) {
+        $dia = $dias[$data]
+        $largura = [int](100 * $dia.Total / $maximo)
+        $larguraUpdate = 0
+        if ($dia.Total) { $larguraUpdate = [int](100 * $dia.Atualizacoes / $dia.Total) }
+        $rotulo = '{0} · {1} de atualização · {2} de outras origens' -f $data.ToString('dd/MM'), $dia.Atualizacoes, ($dia.Total - $dia.Atualizacoes)
+        '<li title="{0}"><span>{1}</span><span class="trilho" aria-hidden="true"><span class="barra" style="width:{2}%"><span class="barra-atualizacao" style="width:{3}%"></span></span></span><strong aria-label="{0}">{4}</strong></li>' -f (ConvertTo-TextoHtml $rotulo), $data.ToString('dd/MM'), $largura, $larguraUpdate, $dia.Total
+    }
+    $origens = foreach ($grupo in ($eventos | Group-Object ProviderName, Id | Sort-Object Count -Descending | Select-Object -First 6)) {
+        [pscustomobject]@{ Origem = $grupo.Group[0].ProviderName; Evento = $grupo.Group[0].Id; Registros = $grupo.Count }
+    }
+    $tabelaOrigens = ''
+    if ($origens) {
+        $tabelaOrigens = '<h3>Eventos mais frequentes</h3>' + (New-TabelaHtml -Colunas ([ordered]@{Origem='Origem';Evento='ID';Registros='Registros'}) -Linhas $origens)
     }
     $grafico = @"
-<p class="nota">$($eventos.Count) eventos de erro ou críticos no log Sistema. $atualizacoes de atualização do Windows.</p>
+<p class="nota">$($inicioEventos.ToString('dd/MM/yyyy')) a $($agora.ToString('dd/MM/yyyy')) · Logs consultados: $($logsLidos -join ' e ').</p>
+<p class="nota">$($eventos.Count) eventos de erro ou críticos · $atualizacoes do Windows Update</p>
 <ul class="grafico" aria-label="Eventos de erro ou críticos por dia">$($barras -join "`n")</ul>
+<p class="legenda nota"><span class="legenda-atualizacao">Windows Update</span><span class="legenda-outros">Outras origens</span></p>
+$tabelaOrigens
 "@
 }
 
@@ -394,7 +587,11 @@ th { color: var(--muted); background: #f3f6f7; }
 .grafico li { display: grid; grid-template-columns: 48px 1fr 56px; gap: 8px; align-items: center; padding: 2px 0; }
 .grafico strong { text-align: right; }
 .trilho { height: 9px; background: #eef3f5; }
-.trilho span { display: block; height: 100%; background: var(--accent); }
+.trilho span { display: block; height: 100%; }
+.barra, .legenda-outros::before { background: #677e91; }
+.barra-atualizacao, .legenda-atualizacao::before { background: var(--accent); }
+.legenda { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.legenda span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; }
 footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 a { color: var(--accent); }
 @media (max-width: 600px) { main { margin: 0; padding: 20px 16px; } header { flex-wrap: wrap; } }
@@ -405,7 +602,7 @@ a { color: var(--accent); }
   button { display: none; }
   h2, h3 { break-after: avoid; }
   thead { display: table-header-group; }
-  tr, .grafico, footer { break-inside: avoid; }
+  tr, .grafico li, footer { break-inside: avoid; }
   .tabela { overflow: visible; }
 }
 </style>
@@ -430,17 +627,21 @@ a { color: var(--accent); }
 <section>
     <h2>Inventário do computador</h2>
     $(New-TabelaHtml -Colunas ([ordered]@{Item='Item';Valor='Informação'}) -Linhas $linhasInventario)
-    <h3>Módulos de memória</h3>
-    $(New-TabelaHtml -Colunas ([ordered]@{Slot='Slot';Capacidade='Capacidade';Fabricante='Fabricante'}) -Linhas $linhasMemoria)
 </section>
 <section>
-    <h2>Discos e partições</h2>
-    $(New-TabelaHtml -Colunas ([ordered]@{Modelo='Disco físico';Interface='Interface';Capacidade='Capacidade';Estado='Saúde';Temperatura='Temp.';Desgaste='Desgaste'}) -Linhas $linhasDiscos)
+    <h2>Memória RAM</h2>
+    $(New-TabelaHtml -Colunas ([ordered]@{Slot='Slot';Capacidade='Capacidade';Velocidade='Velocidade configurada';Fabricante='Fabricante'}) -Linhas $linhasMemoria)
+    <p class="nota">$(ConvertTo-TextoHtml $diagnosticoMemoria)</p>
+</section>
+<section>
+    <h2>Saúde dos discos e espaço livre</h2>
+    $(New-TabelaHtml -Colunas ([ordered]@{Modelo='Disco físico';Interface='Interface';Capacidade='Capacidade';Estado='Saúde';Temperatura='Temp.';Desgaste='Desgaste';Horas='Tempo ligado';Leitura='Erros de leitura';Gravacao='Erros de gravação'}) -Linhas $linhasDiscos)
+    <p class="nota">Os contadores exibem erros irrecuperáveis de leitura e gravação informados pela unidade.</p>
     <h3>Espaço por unidade</h3>
     $(New-TabelaHtml -Colunas ([ordered]@{Unidade='Unidade';Total='Total';Livre='Livre';Percentual='% livre'}) -Linhas $linhasVolumes)
 </section>
 <section>
-    <h2>Bateria</h2>
+    <h2>Saúde da bateria</h2>
     $(New-TabelaHtml -Colunas ([ordered]@{Nome='Bateria';Projeto='Capacidade original';Atual='Capacidade máxima atual';CapacidadeRestante='% da original';Ciclos='Ciclos'}) -Linhas $linhasBateria -Vazio $bateriaVazia)
     $cargaHtml
 </section>
@@ -457,7 +658,21 @@ a { color: var(--accent); }
     $(New-TabelaHtml -Colunas ([ordered]@{Componente='Componente';Nome='Sensor';Temperatura='Temperatura'}) -Linhas $linhasTemperaturas)
 </section>
 <section>
-    <h2>Eventos do Windows nos últimos sete dias</h2>
+    <h2>Drivers e dispositivos com problemas</h2>
+    $(New-TabelaHtml -Colunas ([ordered]@{Nome='Dispositivo';Classe='Classe';Codigo='Código';Descricao='Situação';Versao='Versão do driver'}) -Linhas $linhasDrivers -Vazio $driversVazio)
+</section>
+<section>
+    <h2>Rede</h2>
+    $(New-TabelaHtml -Colunas ([ordered]@{Nome='Adaptador';Tipo='Tipo';Estado='Estado';Velocidade='Velocidade do link';IPv4='IPv4';IPv6='IPv6';Gateway='Gateway';Dns='DNS'}) -Linhas $linhasRede -Vazio $redeVazia)
+    <p class="nota">Conectividade e configuração informadas pelo Windows. Gateway e DNS indicam se há configuração na interface.</p>
+</section>
+<section>
+    <h2>Atualizações do Windows</h2>
+    <p class="nota">Até 12 operações recentes do histórico local. $(ConvertTo-TextoHtml $reinicioTexto)</p>
+    $(New-TabelaHtml -Colunas ([ordered]@{Data='Data';Nome='Atualização';Operacao='Operação';Resultado='Resultado';Codigo='Erro'}) -Linhas $linhasAtualizacoes -Vazio $atualizacoesVazio)
+</section>
+<section>
+    <h2>Erros e eventos críticos do Windows</h2>
     $grafico
 </section>
 <footer>Desenvolvido por Ian Eichler · <a href="https://ianeichler.com/">ianeichler.com</a> · Versão $versao</footer>
