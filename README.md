@@ -40,6 +40,14 @@ O laudo informa o motivo quando o Windows retorna falta de permissão, quando o 
 
 ## Baixar do GitHub por comando
 
+Na estação do técnico, com o GitHub CLI autenticado e acesso ao repositório, rode:
+
+```powershell
+.\Copiar-Comando.ps1
+```
+
+O utilitário copia uma linha para colar no Windows PowerShell do PC avaliado e informa o horário de vencimento. O PC avaliado usa internet para baixar automaticamente o pacote, verifica o SHA-256 da versão e inicia o diagnóstico. O endereço temporário dá acesso somente ao pacote até a expiração e pode ser usado por quem receber a linha. Gere outra linha para um atendimento após o vencimento.
+
 O repositório é privado. Em uma estação com [GitHub CLI](https://cli.github.com/) e uma conta com acesso ao repositório, autentique-se uma vez com `gh auth login`. Em seguida, cole este bloco no PowerShell:
 
 ```powershell
