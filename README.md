@@ -4,7 +4,7 @@ Script para Windows que coleta dados do computador e gera um laudo técnico em p
 
 ## Executar no computador avaliado
 
-Extraia todos os arquivos do pacote, abra **Iniciar-Diagnostico.cmd** e escolha o modo. O diagnóstico rápido coleta cerca de 45 segundos. O modo Investigar lentidão coleta cerca de 2 minutos. Use o PC normalmente durante a coleta para reproduzir o problema.
+Extraia todos os arquivos do pacote, abra **Iniciar-Diagnostico.cmd** e escolha o modo. O diagnóstico rápido coleta cerca de 45 segundos. O modo Investigar lentidão coleta cerca de 2 minutos. A barra mostra a porcentagem da coleta. Use o PC normalmente durante a coleta para reproduzir o problema.
 
 Para executar o diagnóstico rápido pelo PowerShell:
 
@@ -67,13 +67,13 @@ O repositório é privado. Em uma estação com [GitHub CLI](https://cli.github.
 ```powershell
 & {
     $pasta = Join-Path $env:TEMP ('Diagnostico-PC-' + [guid]::NewGuid().ToString('N'))
-    gh release download v1.2.1 --repo IanEichler/diagnostico-pc --pattern Diagnostico-PC-v1.2.1.zip --dir $pasta
+    gh release download v1.2.2 --repo IanEichler/diagnostico-pc --pattern Diagnostico-PC-v1.2.2.zip --dir $pasta
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao baixar o pacote do GitHub.' }
-    Expand-Archive -LiteralPath (Join-Path $pasta 'Diagnostico-PC-v1.2.1.zip') -DestinationPath $pasta -ErrorAction Stop
+    Expand-Archive -LiteralPath (Join-Path $pasta 'Diagnostico-PC-v1.2.2.zip') -DestinationPath $pasta -ErrorAction Stop
     & (Join-Path $pasta 'Diagnostico-PC.ps1')
 }
 ```
 
-Em máquinas de clientes, você também pode baixar [o ZIP da versão](https://github.com/IanEichler/diagnostico-pc/releases/tag/v1.2.1) em uma estação autorizada e levar o pacote por pendrive ou outro meio. O atalho usa o Windows PowerShell do próprio PC.
+Em máquinas de clientes, você também pode baixar [o ZIP da versão](https://github.com/IanEichler/diagnostico-pc/releases/tag/v1.2.2) em uma estação autorizada e levar o pacote por pendrive ou outro meio. O atalho usa o Windows PowerShell do próprio PC.
 
 Desenvolvido por Ian Eichler · [ianeichler.com](https://ianeichler.com/)

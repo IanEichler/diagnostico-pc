@@ -16,7 +16,7 @@ param(
     [switch]$NaoGerarPdf
 )
 
-$versao = '1.2.1'
+$versao = '1.2.2'
 
 function Get-DadoCim {
     param([string]$Classe, [string]$Namespace = 'root\cimv2', [string]$Filtro)
@@ -661,6 +661,7 @@ Write-Host "Amostrando o desempenho por aproximadamente $DuracaoSegundos segundo
 if ($modoDetalhado) { Write-Host 'Use o computador como de costume para reproduzir a lentidão durante a coleta.' }
 $passo = [math]::Min(5, $DuracaoSegundos / 2)
 if ($modoDetalhado) { $passo = 2 }
+Write-Progress -Activity 'Coletando desempenho' -Status 'Processando... 0% concluído' -PercentComplete 0
 $cronometro = [System.Diagnostics.Stopwatch]::StartNew()
 $memoriaVisivel = $windows.TotalVisibleMemorySize * 1KB
 $captura = Get-CapturaDesempenho $modoDetalhado $memoriaVisivel $cronometro
@@ -674,8 +675,8 @@ $amostras = @(
         $novaCaptura = Get-CapturaDesempenho $modoDetalhado $memoriaVisivel $cronometro
         Get-IntervaloDesempenho $captura $novaCaptura $modoDetalhado $nucleosLogicos
         $captura = $novaCaptura
-        $progresso = [math]::Min(100, 100 * ($captura.Segundos - $inicioMonotonico) / $DuracaoSegundos)
-        Write-Progress -Activity 'Coletando desempenho' -PercentComplete $progresso
+        $progresso = [int][math]::Floor([math]::Min(100, 100 * ($captura.Segundos - $inicioMonotonico) / $DuracaoSegundos))
+        Write-Progress -Activity 'Coletando desempenho' -Status "Processando... $progresso% concluído" -PercentComplete $progresso
     }
 )
 Write-Progress -Activity 'Coletando desempenho' -Completed
