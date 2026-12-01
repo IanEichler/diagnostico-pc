@@ -2,13 +2,27 @@
 
 Script para Windows que coleta dados do computador e gera um laudo técnico em português. Compatível com Windows PowerShell 5.1.
 
-## Executar no computador avaliado
+## Testar pelo PowerShell
 
-Extraia todos os arquivos do pacote, abra **Iniciar-Diagnostico.cmd** e escolha o modo. O diagnóstico rápido coleta cerca de 45 segundos. O modo Investigar lentidão coleta cerca de 2 minutos. A barra mostra a porcentagem da coleta. Use o PC normalmente durante a coleta para reproduzir o problema.
+1. Abra o **Windows PowerShell** no computador que quer avaliar, com acesso à internet.
+2. Cole o comando abaixo e pressione **Enter**. Ele baixa e executa a versão 1.3.0 do GitHub em um arquivo temporário, sem exigir login ou instalação.
+
+```powershell
+& { $p = Join-Path $env:TEMP ("Diagnostico-PC-$([guid]::NewGuid()).ps1"); try { Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/IanEichler/diagnostico-pc/v1.3.0/Diagnostico-PC.ps1' -OutFile $p -ErrorAction Stop; & $p -EscolherModo } finally { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue } }
+```
+
+3. Escolha **1** para o diagnóstico rápido ou **2** para investigar lentidão. Digite o nome do responsável pelo PC quando o script pedir.
+4. Confira o laudo em `%LOCALAPPDATA%\DiagnosticoPC\Relatorios`. O script salva o HTML e, quando encontra Microsoft Edge ou Google Chrome, gera também o PDF.
+
+O diagnóstico rápido coleta cerca de 45 segundos. O modo Investigar lentidão coleta cerca de 2 minutos. A barra mostra a porcentagem da coleta. Use o PC normalmente durante a coleta para reproduzir o problema.
 
 A opção **3** executa o diagnóstico rápido e solicita uma verificação de integridade dos arquivos protegidos do Windows. Ela requer um PowerShell aberto como administrador, pode levar vários minutos e usa o SFC no modo de verificação.
 
-Para executar o diagnóstico rápido pelo PowerShell:
+## Executar com o pacote ZIP
+
+Baixe [o ZIP da versão](https://github.com/IanEichler/diagnostico-pc/releases/tag/v1.3.0), extraia todos os arquivos e abra **Iniciar-Diagnostico.cmd**. Se o computador avaliado estiver sem internet, você pode levar o pacote por pendrive. O atalho usa o Windows PowerShell do próprio PC.
+
+Na pasta extraída, também é possível executar o diagnóstico rápido pelo PowerShell.
 
 ```powershell
 .\Diagnostico-PC.ps1
@@ -56,7 +70,7 @@ As regras de roteamento na Vercel encaminham `/diagnostico` ao guia e `/diagnost
 
 Para publicar uma atualização no mesmo endereço, execute `.\distribuicao\Preparar-Distribuicao.ps1` e implante o resultado com `vercel deploy --prebuilt --prod` em `dist\ie-diag`, vinculado ao projeto `ie-diag`. A fonte da linha fica em `distribuicao\comando.txt` com a marca `__CHAVE__`.
 
-## Baixar do GitHub por comando
+## Gerar um comando temporário para atendimento
 
 Na estação do técnico, com o GitHub CLI autenticado e acesso ao repositório, rode:
 
@@ -65,19 +79,5 @@ Na estação do técnico, com o GitHub CLI autenticado e acesso ao repositório,
 ```
 
 O utilitário copia uma linha para colar no Windows PowerShell do PC avaliado e informa o horário de vencimento. O PC avaliado usa internet para baixar automaticamente o pacote, verifica o SHA-256 da versão e inicia o diagnóstico. O endereço temporário dá acesso somente ao pacote até a expiração e pode ser usado por quem receber a linha. Gere outra linha para um atendimento após o vencimento.
-
-O repositório é privado. Em uma estação com [GitHub CLI](https://cli.github.com/) e uma conta com acesso ao repositório, autentique-se uma vez com `gh auth login`. Em seguida, cole este bloco no PowerShell:
-
-```powershell
-& {
-    $pasta = Join-Path $env:TEMP ('Diagnostico-PC-' + [guid]::NewGuid().ToString('N'))
-    gh release download v1.3.0 --repo IanEichler/diagnostico-pc --pattern Diagnostico-PC-v1.3.0.zip --dir $pasta
-    if ($LASTEXITCODE -ne 0) { throw 'Falha ao baixar o pacote do GitHub.' }
-    Expand-Archive -LiteralPath (Join-Path $pasta 'Diagnostico-PC-v1.3.0.zip') -DestinationPath $pasta -ErrorAction Stop
-    & (Join-Path $pasta 'Diagnostico-PC.ps1')
-}
-```
-
-Em máquinas de clientes, você também pode baixar [o ZIP da versão](https://github.com/IanEichler/diagnostico-pc/releases/tag/v1.3.0) em uma estação autorizada e levar o pacote por pendrive ou outro meio. O atalho usa o Windows PowerShell do próprio PC.
 
 Desenvolvido por Ian Eichler · [ianeichler.com](https://ianeichler.com/)
