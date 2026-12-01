@@ -44,6 +44,12 @@ O comando fixo fica na estação responsável em `%LOCALAPPDATA%\DiagnosticoPC\C
 
 O endereço `https://ie-diag.vercel.app` entrega apenas o script mediante a chave no cabeçalho HTTP. A Vercel recebe somente o hash da chave em `DIAGNOSTICO_SHA256`. O script gera os laudos no computador avaliado.
 
+Para pedir o diagnóstico ao Codex ou a outro agente que tenha acesso ao terminal local do PC avaliado, cole a frase abaixo com a chave da equipe no trecho após `#`.
+
+> Leia https://ie-diag.vercel.app/guia#CHAVE e me ajude a rodar o diagnóstico neste PC.
+
+O guia de texto fica disponível em `/guia`. O comando de preparação preenche o SHA-256 no guia com os mesmos bytes do script que serão publicados.
+
 Para publicar uma atualização no mesmo endereço, execute `.\distribuicao\Preparar-Distribuicao.ps1` e implante o resultado com `vercel deploy --prebuilt --prod` em `dist\ie-diag`, vinculado ao projeto `ie-diag`. A fonte da linha fica em `distribuicao\comando.txt` com a marca `__CHAVE__`.
 
 ## Baixar do GitHub por comando

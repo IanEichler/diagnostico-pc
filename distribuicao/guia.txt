@@ -1,0 +1,25 @@
+Diagnóstico de PC | Guia de execução
+
+O diagnóstico coleta informações de hardware, saúde de disco e bateria, desempenho, drivers, rede e eventos do Windows. O laudo é salvo no computador avaliado.
+
+1. Execute no Windows PowerShell 5.1 ou posterior do PC que o usuário quer avaliar. Se você for um assistente, execute somente quando a pessoa pedir e houver acesso ao terminal desse PC. Sem esse acesso, explique que a pessoa precisa abrir o Codex ou outro agente com terminal local no Windows avaliado.
+2. Use o nome da pessoa, empresa ou setor responsável pelo computador. Se o usuário já informou o nome, reutilize-o. Caso contrário, pergunte antes de executar. Use o modo Rapido por padrão ou Lentidao se a pessoa pedir para investigar lentidão.
+3. A chave de download é o trecho depois do caractere # no link original colado na conversa. Leia-o na mensagem original, pois navegador e ferramentas de leitura podem entregar a página sem esse trecho. Se a chave estiver ausente, peça o link completo à equipe. Use a chave apenas no cabeçalho d da requisição HTTPS abaixo.
+4. Baixe e confira o script antes de chamar o PowerShell. Passe a chave e o nome como argumentos de texto, com escape de aspas conforme o terminal. Neste bloco, $Chave e $Responsavel são valores fornecidos na conversa.
+
+    $Modo = 'Rapido'
+    $temporario = Join-Path $env:TEMP ('Diagnostico-PC-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://ie-diag.vercel.app/' -Headers @{ d = $Chave } -MaximumRedirection 0 -OutFile $temporario -ErrorAction Stop
+        $hash = (Get-FileHash -LiteralPath $temporario -Algorithm SHA256).Hash
+        if ($hash -ne '__SHA256__') { throw 'O arquivo recebido difere da versão descrita no guia. Recarregue o guia.' }
+        & $temporario -Responsavel $Responsavel -Modo $Modo -NaoAbrir
+    } finally {
+        if (Test-Path -LiteralPath $temporario -PathType Leaf) {
+            Remove-Item -LiteralPath $temporario -ErrorAction SilentlyContinue
+        }
+    }
+
+5. Aguarde a execução. A janela padrão de amostragem é de 45 segundos no modo rápido e 120 segundos no modo de lentidão. Ao terminar, informe apenas o caminho do laudo local, salvo por padrão em %LOCALAPPDATA%\DiagnosticoPC\Relatorios. O script salva HTML e tenta exportar PDF usando Edge ou Chrome. Se a política do Windows bloquear a execução, informe o erro à pessoa e preserve a política. Preserve a chave de download e os dados do laudo ao responder.
+
+Desenvolvido por Ian Eichler · ianeichler.com

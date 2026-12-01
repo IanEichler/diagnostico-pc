@@ -1,4 +1,11 @@
 {
   "version": 3,
-  "routes": [{ "src": "^/$", "dest": "/download" }]
+  "routes": [
+    { "src": "^/$", "dest": "/download" },
+    {
+      "src": "^/guia/?$",
+      "dest": "/guia.txt",
+      "headers": { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" }
+    }
+  ]
 }
