@@ -12,7 +12,7 @@ Para executar o diagnóstico rápido pelo PowerShell:
 .\Diagnostico-PC.ps1
 ```
 
-Digite o nome da pessoa, empresa ou setor responsável pelo PC quando aparecer **De quem é este computador?**. O nome aparece no cabeçalho do laudo. Com Microsoft Edge ou Google Chrome disponível, o PDF é salvo e aberto automaticamente. O relatório HTML também é salvo na mesma pasta e permite **Imprimir / salvar PDF** pelo navegador. O destino padrão é `%LOCALAPPDATA%\DiagnosticoPC\Relatorios`.
+Digite o nome da pessoa, empresa ou setor quando aparecer **Nome do responsável pelo computador**. O nome aparece no cabeçalho do laudo. Com Microsoft Edge ou Google Chrome disponível, o PDF é salvo e aberto automaticamente. O relatório HTML também é salvo na mesma pasta e permite **Imprimir / salvar PDF** pelo navegador. O destino padrão é `%LOCALAPPDATA%\DiagnosticoPC\Relatorios`.
 
 Os dados ficam no computador durante todo o diagnóstico. Para incluir chamado e técnico ou ajustar as janelas de desempenho e de eventos, use:
 
@@ -67,13 +67,13 @@ O repositório é privado. Em uma estação com [GitHub CLI](https://cli.github.
 ```powershell
 & {
     $pasta = Join-Path $env:TEMP ('Diagnostico-PC-' + [guid]::NewGuid().ToString('N'))
-    gh release download v1.2.0 --repo IanEichler/diagnostico-pc --pattern Diagnostico-PC-v1.2.0.zip --dir $pasta
+    gh release download v1.2.1 --repo IanEichler/diagnostico-pc --pattern Diagnostico-PC-v1.2.1.zip --dir $pasta
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao baixar o pacote do GitHub.' }
-    Expand-Archive -LiteralPath (Join-Path $pasta 'Diagnostico-PC-v1.2.0.zip') -DestinationPath $pasta -ErrorAction Stop
+    Expand-Archive -LiteralPath (Join-Path $pasta 'Diagnostico-PC-v1.2.1.zip') -DestinationPath $pasta -ErrorAction Stop
     & (Join-Path $pasta 'Diagnostico-PC.ps1')
 }
 ```
 
-Em máquinas de clientes, você também pode baixar [o ZIP da versão](https://github.com/IanEichler/diagnostico-pc/releases/tag/v1.2.0) em uma estação autorizada e levar o pacote por pendrive ou outro meio. O atalho usa o Windows PowerShell do próprio PC.
+Em máquinas de clientes, você também pode baixar [o ZIP da versão](https://github.com/IanEichler/diagnostico-pc/releases/tag/v1.2.1) em uma estação autorizada e levar o pacote por pendrive ou outro meio. O atalho usa o Windows PowerShell do próprio PC.
 
 Desenvolvido por Ian Eichler · [ianeichler.com](https://ianeichler.com/)

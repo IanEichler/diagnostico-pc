@@ -16,7 +16,7 @@ param(
     [switch]$NaoGerarPdf
 )
 
-$versao = '1.2.0'
+$versao = '1.2.1'
 
 function Get-DadoCim {
     param([string]$Classe, [string]$Namespace = 'root\cimv2', [string]$Filtro)
@@ -448,16 +448,24 @@ function Get-HistoricoAtualizacoes {
 }
 
 if ($EscolherModo -and !$PSBoundParameters.ContainsKey('Modo')) {
-    do {
-        $opcao = Read-Host 'Modo (1: rápido, 2: investigar lentidão, Enter: rápido)'
-    } while (![string]::IsNullOrWhiteSpace($opcao) -and $opcao.Trim() -notin '1', '2')
-    if ($opcao -and $opcao.Trim() -eq '2') { $Modo = 'Lentidao' }
+    Write-Host 'Escolha sua opção' -ForegroundColor Green
+    Write-Host '  [1] Diagnóstico rápido'
+    Write-Host '  [2] Investigar lentidão'
+
+    while ($true) {
+        Write-Host 'Opção (Enter para 1): ' -ForegroundColor Green -NoNewline
+        $opcao = ([string](Read-Host)).Trim()
+        if ($opcao -in '', '1', '2') { break }
+        Write-Host 'Opção inválida. Digite 1 ou 2.' -ForegroundColor Yellow
+    }
+    if ($opcao -eq '2') { $Modo = 'Lentidao' }
 }
 $modoDetalhado = $Modo -eq 'Lentidao'
 if ($modoDetalhado -and !$PSBoundParameters.ContainsKey('DuracaoSegundos')) { $DuracaoSegundos = 120 }
 
 while ([string]::IsNullOrWhiteSpace($Responsavel)) {
-    $Responsavel = Read-Host 'De quem é este computador? Digite o nome do responsável'
+    Write-Host 'Nome do responsável pelo computador: ' -ForegroundColor Green -NoNewline
+    $Responsavel = Read-Host
     if ([Console]::IsInputRedirected -and [string]::IsNullOrWhiteSpace($Responsavel)) {
         throw 'Informe o nome no terminal ou use o parâmetro -Responsavel.'
     }
