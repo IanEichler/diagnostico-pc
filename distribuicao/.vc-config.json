@@ -1,0 +1,6 @@
+{
+  "runtime": "nodejs22.x",
+  "handler": "download.js",
+  "launcherType": "Nodejs",
+  "maxDuration": 5
+}

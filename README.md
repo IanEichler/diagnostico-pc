@@ -38,6 +38,14 @@ Os dados ficam no computador durante todo o diagnóstico. Para incluir chamado e
 
 O laudo informa o motivo quando o Windows retorna falta de permissão, quando o provedor ou equipamento não disponibiliza a leitura ou quando o LibreHardwareMonitor está fechado. Em ambientes que exigem assinatura, use uma cópia assinada por um editor autorizado pela organização.
 
+## Linha fixa para os atendimentos
+
+O comando fixo fica na estação responsável em `%LOCALAPPDATA%\DiagnosticoPC\Comando-Fixo.txt`. Cole a mesma linha no Windows PowerShell dos PCs com acesso à internet. A linha inclui a chave de download da equipe.
+
+O endereço `https://ie-diag.vercel.app` entrega apenas o script mediante a chave no cabeçalho HTTP. A Vercel recebe somente o hash da chave em `DIAGNOSTICO_SHA256`. O script gera os laudos no computador avaliado.
+
+Para publicar uma atualização no mesmo endereço, execute `.\distribuicao\Preparar-Distribuicao.ps1` e implante o resultado com `vercel deploy --prebuilt --prod` em `dist\ie-diag`, vinculado ao projeto `ie-diag`. A fonte da linha fica em `distribuicao\comando.txt` com a marca `__CHAVE__`.
+
 ## Baixar do GitHub por comando
 
 Na estação do técnico, com o GitHub CLI autenticado e acesso ao repositório, rode:
